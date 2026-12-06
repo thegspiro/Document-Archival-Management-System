@@ -72,8 +72,6 @@ class SearchService:
                 "MATCH(documents.title, documents.scope_and_content, documents.general_note) "
                 "AGAINST(:q IN NATURAL LANGUAGE MODE)"
             )
-            query = query.where(ft_expr.bindparams(q=q))
-
             # Also search OCR text in document_files and include those document IDs.
             ocr_subq = (
                 select(DocumentFile.document_id)
