@@ -495,11 +495,11 @@ def upgrade() -> None:
     # Helper: terms are inserted referencing domains by name via subquery
     def _seed_terms(domain_name: str, terms: list[str]) -> None:
         values = ", ".join(
-            f"((SELECT id FROM vocabulary_domains WHERE name = '{domain_name}'), '{t}', {i})"
+            f"((SELECT id FROM vocabulary_domains WHERE name = '{domain_name}'), '{t}', {i}, 1)"
             for i, t in enumerate(terms)
         )
         op.execute(
-            f"INSERT INTO vocabulary_terms (domain_id, term, sort_order) VALUES {values}"
+            f"INSERT INTO vocabulary_terms (domain_id, term, sort_order, is_active) VALUES {values}"
         )
 
     # document_type (§34.1)
