@@ -12,7 +12,10 @@ from app.models.authority_record import AuthorityRecord
 from app.models.authority_relationship import AuthorityRelationship
 from app.models.document import Document
 from app.models.document_authority_link import DocumentAuthorityLink
+from app.models.event_authority_link import EventAuthorityLink
+from app.models.user import User
 from app.services.audit_service import AuditService
+from app.services.permission_service import PermissionService
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 WIKIDATA_ENTITY_URL = "https://www.wikidata.org/wiki/Special:EntityData/{qid}.json"
@@ -159,9 +162,16 @@ class AuthorityService:
         record_id: int,
         page: int = 1,
         per_page: int = 25,
+        viewer: User | None = None,
     ) -> dict:
         """Return documents where this authority is the ISAD(G) creator."""
         query = select(Document).where(Document.creator_id == record_id)
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar_one()
 
@@ -253,13 +263,18 @@ class AuthorityService:
         db: AsyncSession,
         *,
         relationship_id: int,
+        record_id: int | None = None,
         acting_user_id: int | None = None,
         ip_address: str | None = None,
     ) -> None:
-        """Delete an authority relationship."""
-        result = await db.execute(
-            select(AuthorityRelationship).where(AuthorityRelationship.id == relationship_id)
-        )
+        """Delete an authority relationship (optionally scoped to ``record_id``)."""
+        query = select(AuthorityRelationship).where(AuthorityRelationship.id == relationship_id)
+        if record_id is not None:
+            query = query.where(
+                (AuthorityRelationship.source_authority_id == record_id)
+                | (AuthorityRelationship.target_authority_id == record_id)
+            )
+        result = await db.execute(query)
         rel = result.scalar_one_or_none()
         if rel is None:
             raise HTTPException(
@@ -281,6 +296,16 @@ class AuthorityService:
         )
         await db.delete(rel)
         await db.flush()
+
+    @staticmethod
+    async def get_events(db: AsyncSession, *, record_id: int) -> list[EventAuthorityLink]:
+        """Return event links for this authority record."""
+        result = await db.execute(
+            select(EventAuthorityLink)
+            .where(EventAuthorityLink.authority_id == record_id)
+            .order_by(EventAuthorityLink.id)
+        )
+        return list(result.scalars().all())
 
     # ------------------------------------------------------------------
     # Wikidata integration
