@@ -4,8 +4,16 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    BigInteger, Boolean, Date, DateTime, Enum, ForeignKey,
-    Integer, String, Text,
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
 )
 from sqlalchemy.dialects.mysql import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -162,8 +170,8 @@ class Document(Base, IDMixin, TimestampMixin):
     )
 
     # Geolocation
-    geo_latitude: Mapped[Decimal | None] = mapped_column(nullable=True)
-    geo_longitude: Mapped[Decimal | None] = mapped_column(nullable=True)
+    geo_latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    geo_longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     geo_location_name: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     # Persistent identifier
