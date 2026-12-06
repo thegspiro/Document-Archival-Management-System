@@ -4,9 +4,10 @@ Also handles document links, authority-to-authority relationships, events,
 Wikidata integration, and NER suggestions.
 """
 
+from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +15,10 @@ from app.database import get_db
 from app.deps import get_current_user, require_role
 from app.models.user import User
 from app.schemas.common import MessageResponse, PaginatedResponse
+from app.schemas.document import DocumentResponse
+from app.services.authority_service import AuthorityService
+from app.services.ner_service import NerService
+from app.services.wikidata_service import WikidataService
 
 router = APIRouter()
 
@@ -55,6 +60,11 @@ class AuthorityOut(BaseModel):
     authorized_name: str
     variant_names: str | None = None
     dates: str | None = None
+    biographical_history: str | None = None
+    administrative_history: str | None = None
+    identifier: str | None = None
+    sources: str | None = None
+    notes: str | None = None
     is_public: bool = False
     wikidata_qid: str | None = None
     created_by_ner: bool = False
@@ -66,8 +76,8 @@ class AuthorityOut(BaseModel):
 class AuthorityRelationshipCreate(BaseModel):
     target_authority_id: int
     relationship_type_id: int
-    date_start: str | None = None
-    date_end: str | None = None
+    date_start: date | None = None
+    date_end: date | None = None
     notes: str | None = None
 
 
@@ -76,8 +86,8 @@ class AuthorityRelationshipOut(BaseModel):
     source_authority_id: int
     target_authority_id: int
     relationship_type_id: int
-    date_start: str | None = None
-    date_end: str | None = None
+    date_start: date | None = None
+    date_end: date | None = None
     notes: str | None = None
 
     class Config:
@@ -98,6 +108,76 @@ class NerSuggestionOut(BaseModel):
         from_attributes = True
 
 
+class DocumentAuthorityLinkOut(BaseModel):
+    id: int
+    document_id: int
+    authority_id: int
+    role_id: int
+    notes: str | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class EventAuthorityLinkOut(BaseModel):
+    id: int
+    event_id: int
+    authority_id: int
+    role_id: int
+    notes: str | None = None
+
+    class Config:
+        from_attributes = True
+
+
+# ---------------------------------------------------------------------------
+# NER suggestions (declared before /{authority_id} so the path is not shadowed)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/ner-suggestions", response_model=PaginatedResponse[NerSuggestionOut])
+async def list_ner_suggestions(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(
+        "superadmin", "admin", "archivist",
+    )),
+) -> Any:
+    """List authority records created by NER that are pending review."""
+    return await NerService.list_suggestions(db, page=page, per_page=per_page)
+
+
+@router.post("/ner-suggestions/{suggestion_id}/accept", response_model=MessageResponse)
+async def accept_ner_suggestion(
+    suggestion_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(
+        "superadmin", "admin", "archivist",
+    )),
+) -> MessageResponse:
+    """Accept a NER-suggested authority record, marking it as reviewed."""
+    await NerService.accept_suggestion(
+        db, suggestion_id=suggestion_id, acting_user_id=current_user.id
+    )
+    return MessageResponse(detail="NER suggestion accepted")
+
+
+@router.post("/ner-suggestions/{suggestion_id}/reject", response_model=MessageResponse)
+async def reject_ner_suggestion(
+    suggestion_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(
+        "superadmin", "admin", "archivist",
+    )),
+) -> MessageResponse:
+    """Reject and remove a NER-suggested authority record."""
+    await NerService.reject_suggestion(
+        db, suggestion_id=suggestion_id, acting_user_id=current_user.id
+    )
+    return MessageResponse(detail="NER suggestion rejected")
+
+
 # ---------------------------------------------------------------------------
 # CRUD
 # ---------------------------------------------------------------------------
@@ -113,9 +193,7 @@ async def list_authority_records(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List authority records with pagination and optional filters."""
-    from app.services import authority_service
-
-    return await authority_service.list_records(
+    return await AuthorityService.list_records(
         db, page=page, per_page=per_page, entity_type=entity_type, q=q,
     )
 
@@ -129,9 +207,9 @@ async def create_authority_record(
     )),
 ) -> Any:
     """Create a new authority record."""
-    from app.services import authority_service
-
-    return await authority_service.create_record(db, body, current_user)
+    return await AuthorityService.create(
+        db, data=body.model_dump(), created_by=current_user.id
+    )
 
 
 @router.get("/{authority_id}", response_model=AuthorityOut)
@@ -141,14 +219,7 @@ async def get_authority_record(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Retrieve a single authority record by ID."""
-    from app.services import authority_service
-
-    record = await authority_service.get_record(db, authority_id)
-    if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Authority record not found"
-        )
-    return record
+    return await AuthorityService.get(db, record_id=authority_id)
 
 
 @router.patch("/{authority_id}", response_model=AuthorityOut)
@@ -161,14 +232,12 @@ async def update_authority_record(
     )),
 ) -> Any:
     """Update an authority record."""
-    from app.services import authority_service
-
-    record = await authority_service.update_record(db, authority_id, body, current_user)
-    if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Authority record not found"
-        )
-    return record
+    return await AuthorityService.update(
+        db,
+        record_id=authority_id,
+        data=body.model_dump(exclude_unset=True),
+        acting_user_id=current_user.id,
+    )
 
 
 @router.delete("/{authority_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -178,13 +247,7 @@ async def delete_authority_record(
     current_user: User = Depends(require_role("superadmin", "admin")),
 ) -> None:
     """Delete an authority record."""
-    from app.services import authority_service
-
-    success = await authority_service.delete_record(db, authority_id, current_user)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Authority record not found"
-        )
+    await AuthorityService.delete(db, record_id=authority_id, acting_user_id=current_user.id)
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +255,7 @@ async def delete_authority_record(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{authority_id}/documents", response_model=PaginatedResponse[Any])
+@router.get("/{authority_id}/documents", response_model=PaginatedResponse[DocumentResponse])
 async def list_authority_documents(
     authority_id: int,
     page: int = Query(1, ge=1),
@@ -201,23 +264,28 @@ async def list_authority_documents(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List documents where this authority record is the ISAD(G) creator."""
-    from app.services import authority_service
-
-    return await authority_service.list_documents(
-        db, authority_id, page=page, per_page=per_page,
+    await AuthorityService.get(db, record_id=authority_id)
+    return await AuthorityService.get_documents(
+        db, record_id=authority_id, page=page, per_page=per_page, viewer=current_user,
     )
 
 
-@router.get("/{authority_id}/document-links", response_model=list[Any])
+@router.get(
+    "/{authority_id}/document-links",
+    response_model=PaginatedResponse[DocumentAuthorityLinkOut],
+)
 async def list_authority_document_links(
     authority_id: int,
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List all document links for this authority (any role)."""
-    from app.services import authority_service
-
-    return await authority_service.list_document_links(db, authority_id)
+    await AuthorityService.get(db, record_id=authority_id)
+    return await AuthorityService.get_document_links(
+        db, record_id=authority_id, page=page, per_page=per_page,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -235,9 +303,8 @@ async def list_authority_relationships(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List relationships to/from this authority record."""
-    from app.services import authority_service
-
-    return await authority_service.list_relationships(db, authority_id)
+    await AuthorityService.get(db, record_id=authority_id)
+    return await AuthorityService.get_relationships(db, record_id=authority_id)
 
 
 @router.post(
@@ -254,10 +321,17 @@ async def create_authority_relationship(
     )),
 ) -> Any:
     """Create a relationship between two authority records."""
-    from app.services import authority_service
-
-    return await authority_service.create_relationship(
-        db, authority_id, body, current_user
+    await AuthorityService.get(db, record_id=authority_id)
+    await AuthorityService.get(db, record_id=body.target_authority_id)
+    return await AuthorityService.add_relationship(
+        db,
+        source_id=authority_id,
+        target_id=body.target_authority_id,
+        relationship_type_id=body.relationship_type_id,
+        date_start=body.date_start,
+        date_end=body.date_end,
+        notes=body.notes,
+        created_by=current_user.id,
     )
 
 
@@ -274,15 +348,9 @@ async def delete_authority_relationship(
     )),
 ) -> None:
     """Remove an authority-to-authority relationship."""
-    from app.services import authority_service
-
-    success = await authority_service.delete_relationship(
-        db, authority_id, rel_id, current_user
+    await AuthorityService.delete_relationship(
+        db, relationship_id=rel_id, record_id=authority_id, acting_user_id=current_user.id
     )
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Relationship not found"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -290,16 +358,15 @@ async def delete_authority_relationship(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{authority_id}/events", response_model=list[Any])
+@router.get("/{authority_id}/events", response_model=list[EventAuthorityLinkOut])
 async def list_authority_events(
     authority_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List events linked to this authority record."""
-    from app.services import authority_service
-
-    return await authority_service.list_events(db, authority_id)
+    await AuthorityService.get(db, record_id=authority_id)
+    return await AuthorityService.get_events(db, record_id=authority_id)
 
 
 # ---------------------------------------------------------------------------
@@ -310,27 +377,19 @@ async def list_authority_events(
 @router.get("/{authority_id}/wikidata")
 async def get_wikidata_enrichment(
     authority_id: int,
+    refresh: bool = Query(False, description="Bypass the 30-day cache"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(
         "superadmin", "admin", "archivist",
     )),
 ) -> Any:
-    """Fetch live Wikidata enrichment data for an authority record."""
-    from app.services import wikidata_service
-
-    result = await wikidata_service.fetch_enrichment(db, authority_id)
-    if result is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Authority record not found or not linked to Wikidata",
-        )
-    return result
+    """Fetch Wikidata enrichment data for an authority record."""
+    return await WikidataService.fetch_enrichment(
+        db, record_id=authority_id, refresh=refresh
+    )
 
 
-@router.post(
-    "/{authority_id}/wikidata/link",
-    response_model=MessageResponse,
-)
+@router.post("/{authority_id}/wikidata/link", response_model=MessageResponse)
 async def link_wikidata(
     authority_id: int,
     body: WikidataLinkRequest,
@@ -340,16 +399,13 @@ async def link_wikidata(
     )),
 ) -> MessageResponse:
     """Link an authority record to a Wikidata entity and cache enrichment."""
-    from app.services import wikidata_service
-
-    await wikidata_service.link(db, authority_id, body.qid, current_user)
+    await WikidataService.link(
+        db, record_id=authority_id, qid=body.qid, acting_user_id=current_user.id
+    )
     return MessageResponse(detail="Wikidata link created")
 
 
-@router.delete(
-    "/{authority_id}/wikidata/link",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+@router.delete("/{authority_id}/wikidata/link", status_code=status.HTTP_204_NO_CONTENT)
 async def unlink_wikidata(
     authority_id: int,
     db: AsyncSession = Depends(get_db),
@@ -358,66 +414,4 @@ async def unlink_wikidata(
     )),
 ) -> None:
     """Remove the Wikidata link from an authority record."""
-    from app.services import wikidata_service
-
-    success = await wikidata_service.unlink(db, authority_id, current_user)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Authority record not found"
-        )
-
-
-# ---------------------------------------------------------------------------
-# NER suggestions
-# ---------------------------------------------------------------------------
-
-
-@router.get("/ner-suggestions", response_model=PaginatedResponse[NerSuggestionOut])
-async def list_ner_suggestions(
-    page: int = Query(1, ge=1),
-    per_page: int = Query(25, ge=1, le=100),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(
-        "superadmin", "admin", "archivist",
-    )),
-) -> Any:
-    """List authority records created by NER that are pending review."""
-    from app.services import ner_service
-
-    return await ner_service.list_suggestions(db, page=page, per_page=per_page)
-
-
-@router.post(
-    "/ner-suggestions/{suggestion_id}/accept",
-    response_model=MessageResponse,
-)
-async def accept_ner_suggestion(
-    suggestion_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(
-        "superadmin", "admin", "archivist",
-    )),
-) -> MessageResponse:
-    """Accept a NER-suggested authority record, marking it as reviewed."""
-    from app.services import ner_service
-
-    await ner_service.accept_suggestion(db, suggestion_id, current_user)
-    return MessageResponse(detail="NER suggestion accepted")
-
-
-@router.post(
-    "/ner-suggestions/{suggestion_id}/reject",
-    response_model=MessageResponse,
-)
-async def reject_ner_suggestion(
-    suggestion_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(
-        "superadmin", "admin", "archivist",
-    )),
-) -> MessageResponse:
-    """Reject and remove a NER-suggested authority record."""
-    from app.services import ner_service
-
-    await ner_service.reject_suggestion(db, suggestion_id, current_user)
-    return MessageResponse(detail="NER suggestion rejected")
+    await WikidataService.unlink(db, record_id=authority_id, acting_user_id=current_user.id)

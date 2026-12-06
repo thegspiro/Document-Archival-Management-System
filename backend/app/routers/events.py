@@ -1,15 +1,20 @@
 """Events router — CRUD for historical events plus linked documents, authorities, and locations."""
 
+from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.deps import get_current_user, require_role
 from app.models.user import User
-from app.schemas.common import MessageResponse, PaginatedResponse
+from app.schemas.common import PaginatedResponse
+from app.services.authority_service import AuthorityService
+from app.services.document_service import DocumentService
+from app.services.event_service import EventService
+from app.services.location_service import LocationService
 
 router = APIRouter()
 
@@ -23,8 +28,8 @@ class EventCreate(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     event_type_id: int
     date_display: str | None = None
-    date_start: str | None = None
-    date_end: str | None = None
+    date_start: date | None = None
+    date_end: date | None = None
     primary_location_id: int | None = None
     description: str | None = None
     is_public: bool = False
@@ -35,8 +40,8 @@ class EventUpdate(BaseModel):
     title: str | None = None
     event_type_id: int | None = None
     date_display: str | None = None
-    date_start: str | None = None
-    date_end: str | None = None
+    date_start: date | None = None
+    date_end: date | None = None
     primary_location_id: int | None = None
     description: str | None = None
     is_public: bool | None = None
@@ -48,10 +53,12 @@ class EventOut(BaseModel):
     title: str
     event_type_id: int
     date_display: str | None = None
-    date_start: str | None = None
-    date_end: str | None = None
+    date_start: date | None = None
+    date_end: date | None = None
     primary_location_id: int | None = None
+    description: str | None = None
     is_public: bool = False
+    public_description: str | None = None
 
     class Config:
         from_attributes = True
@@ -123,9 +130,8 @@ async def list_events(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List events with pagination and optional filters."""
-    from app.services import event_service
 
-    return await event_service.list_events(
+    return await EventService.list_events(
         db, page=page, per_page=per_page, q=q, event_type_id=event_type_id,
     )
 
@@ -139,9 +145,8 @@ async def create_event(
     )),
 ) -> Any:
     """Create a new event."""
-    from app.services import event_service
 
-    return await event_service.create_event(db, body, current_user)
+    return await EventService.create(db, data=body.model_dump(), created_by=current_user.id)
 
 
 @router.get("/{event_id}", response_model=EventOut)
@@ -151,14 +156,8 @@ async def get_event(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Retrieve a single event by ID."""
-    from app.services import event_service
 
-    event = await event_service.get_event(db, event_id)
-    if event is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
-        )
-    return event
+    return await EventService.get(db, event_id=event_id)
 
 
 @router.patch("/{event_id}", response_model=EventOut)
@@ -171,14 +170,13 @@ async def update_event(
     )),
 ) -> Any:
     """Update an event."""
-    from app.services import event_service
 
-    event = await event_service.update_event(db, event_id, body, current_user)
-    if event is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
-        )
-    return event
+    return await EventService.update(
+        db,
+        event_id=event_id,
+        data=body.model_dump(exclude_unset=True),
+        acting_user_id=current_user.id,
+    )
 
 
 @router.delete("/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -188,13 +186,8 @@ async def delete_event(
     current_user: User = Depends(require_role("superadmin", "admin")),
 ) -> None:
     """Delete an event."""
-    from app.services import event_service
 
-    success = await event_service.delete_event(db, event_id, current_user)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Event not found"
-        )
+    await EventService.delete(db, event_id=event_id, acting_user_id=current_user.id)
 
 
 # ---------------------------------------------------------------------------
@@ -209,9 +202,9 @@ async def list_event_documents(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List documents linked to this event."""
-    from app.services import event_service
 
-    return await event_service.list_document_links(db, event_id)
+    await EventService.get(db, event_id=event_id)
+    return await EventService.get_document_links(db, event_id=event_id)
 
 
 @router.post(
@@ -228,9 +221,16 @@ async def create_event_document_link(
     )),
 ) -> Any:
     """Link a document to an event."""
-    from app.services import event_service
 
-    return await event_service.create_document_link(db, event_id, body, current_user)
+    await EventService.get(db, event_id=event_id)
+    await DocumentService.get_document(db, document_id=body.document_id)
+    return await EventService.add_document_link(
+        db,
+        event_id=event_id,
+        document_id=body.document_id,
+        link_type=body.link_type, notes=body.notes,
+        created_by=current_user.id,
+    )
 
 
 @router.delete(
@@ -246,13 +246,10 @@ async def delete_event_document_link(
     )),
 ) -> None:
     """Remove a document link from an event."""
-    from app.services import event_service
 
-    success = await event_service.delete_document_link(db, event_id, link_id, current_user)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Link not found"
-        )
+    await EventService.delete_document_link(
+        db, link_id=link_id, event_id=event_id, acting_user_id=current_user.id
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -267,9 +264,9 @@ async def list_event_authorities(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List authority records linked to this event."""
-    from app.services import event_service
 
-    return await event_service.list_authority_links(db, event_id)
+    await EventService.get(db, event_id=event_id)
+    return await EventService.get_authority_links(db, event_id=event_id)
 
 
 @router.post(
@@ -286,9 +283,16 @@ async def create_event_authority_link(
     )),
 ) -> Any:
     """Link an authority record to an event with a role."""
-    from app.services import event_service
 
-    return await event_service.create_authority_link(db, event_id, body, current_user)
+    await EventService.get(db, event_id=event_id)
+    await AuthorityService.get(db, record_id=body.authority_id)
+    return await EventService.add_authority_link(
+        db,
+        event_id=event_id,
+        authority_id=body.authority_id,
+        role_id=body.role_id, notes=body.notes,
+        created_by=current_user.id,
+    )
 
 
 @router.delete(
@@ -304,15 +308,10 @@ async def delete_event_authority_link(
     )),
 ) -> None:
     """Remove an authority link from an event."""
-    from app.services import event_service
 
-    success = await event_service.delete_authority_link(
-        db, event_id, link_id, current_user
+    await EventService.delete_authority_link(
+        db, link_id=link_id, event_id=event_id, acting_user_id=current_user.id
     )
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Link not found"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -327,9 +326,9 @@ async def list_event_locations(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List locations linked to this event."""
-    from app.services import event_service
 
-    return await event_service.list_location_links(db, event_id)
+    await EventService.get(db, event_id=event_id)
+    return await EventService.get_location_links(db, event_id=event_id)
 
 
 @router.post(
@@ -346,9 +345,16 @@ async def create_event_location_link(
     )),
 ) -> Any:
     """Link a location to an event."""
-    from app.services import event_service
 
-    return await event_service.create_location_link(db, event_id, body, current_user)
+    await EventService.get(db, event_id=event_id)
+    await LocationService.get(db, location_id=body.location_id)
+    return await EventService.add_location_link(
+        db,
+        event_id=event_id,
+        location_id=body.location_id,
+        link_type=body.link_type, notes=body.notes,
+        created_by=current_user.id,
+    )
 
 
 @router.delete(
@@ -364,12 +370,7 @@ async def delete_event_location_link(
     )),
 ) -> None:
     """Remove a location link from an event."""
-    from app.services import event_service
 
-    success = await event_service.delete_location_link(
-        db, event_id, link_id, current_user
+    await EventService.delete_location_link(
+        db, link_id=link_id, event_id=event_id, acting_user_id=current_user.id
     )
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Link not found"
-        )
