@@ -1,7 +1,8 @@
 """Static narrative pages for the public site."""
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import BigInteger, ForeignKey
 
 from app.models.base import Base, IDMixin, TimestampMixin
 

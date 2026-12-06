@@ -3,15 +3,8 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger,
-    Boolean,
-    DateTime,
-    Enum,
-    ForeignKey,
-    Integer,
-    String,
-    Text,
-    UniqueConstraint,
+    BigInteger, Boolean, DateTime, Enum, ForeignKey,
+    Integer, String, Text, UniqueConstraint,
 )
 from sqlalchemy.dialects.mysql import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship

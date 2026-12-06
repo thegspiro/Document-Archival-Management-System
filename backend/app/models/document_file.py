@@ -3,14 +3,8 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger,
-    Boolean,
-    DateTime,
-    Enum,
-    ForeignKey,
-    Integer,
-    String,
-    Text,
+    BigInteger, Boolean, DateTime, Enum, ForeignKey,
+    Integer, String, Text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
