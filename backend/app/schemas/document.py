@@ -236,7 +236,7 @@ class DocumentResponse(BaseModel):
     date_display: str | None = None
     date_start: date | None = None
     date_end: date | None = None
-    level_of_description: LevelOfDescription = "item"
+    level_of_description: LevelOfDescription | None = "item"
     extent: str | None = None
 
     # ISAD(G) Context Area
@@ -269,13 +269,13 @@ class DocumentResponse(BaseModel):
     archivists_note: str | None = None
 
     # ISAD(G) Description Control Area
-    rules_or_conventions: str = "DACS"
-    description_status: DescriptionStatus = "draft"
+    rules_or_conventions: str | None = "DACS"
+    description_status: DescriptionStatus | None = "draft"
     description_date: date | None = None
     described_by: int | None = None
 
     # Rights and Copyright
-    copyright_status: CopyrightStatus = "unknown"
+    copyright_status: CopyrightStatus | None = "unknown"
     rights_holder: str | None = None
     rights_basis: str | None = None
     rights_note: str | None = None
@@ -293,18 +293,18 @@ class DocumentResponse(BaseModel):
     public_title: str | None = None
 
     # Tombstone and availability
-    availability_status: AvailabilityStatus = "available"
+    availability_status: AvailabilityStatus | None = "available"
     unavailable_reason: str | None = None
     unavailable_since: datetime | None = None
     unavailable_until: date | None = None
-    tombstone_disclosure: TombstoneDisclosure = "accession_only"
+    tombstone_disclosure: TombstoneDisclosure | None = "accession_only"
 
     # Content advisory
     has_content_advisory: bool = False
     content_advisory_note: str | None = None
 
     # Description completeness
-    description_completeness: DescriptionCompleteness = "none"
+    description_completeness: DescriptionCompleteness | None = "none"
     description_completeness_updated_at: datetime | None = None
 
     # Geolocation
@@ -316,11 +316,11 @@ class DocumentResponse(BaseModel):
     ark_id: str | None = None
 
     # Workflow
-    review_status: ReviewStatus = "none"
+    review_status: ReviewStatus | None = "none"
     review_notes: str | None = None
     llm_suggestions: dict[str, Any] | None = None
-    inbox_status: InboxStatus = "inbox"
-    deaccession_status: DeaccessionStatus = "none"
+    inbox_status: InboxStatus | None = "inbox"
+    deaccession_status: DeaccessionStatus | None = "none"
 
     created_by: int | None = None
     created_at: datetime
