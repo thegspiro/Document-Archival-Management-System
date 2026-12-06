@@ -1,8 +1,8 @@
 /** Focus trapping for modals and drawers. */
 import { useEffect, useRef, type RefObject } from 'react';
 
-export function useFocusTrap<T extends HTMLElement>(active: boolean): RefObject<T | null> {
-  const ref = useRef<T | null>(null);
+export function useFocusTrap<T extends HTMLElement>(active: boolean): RefObject<T> {
+  const ref = useRef<T>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
 
   useEffect(() => {

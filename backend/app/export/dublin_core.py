@@ -7,6 +7,7 @@ from typing import Any
 
 from lxml import etree
 
+from app.export.xml_utils import serialize_xml
 from app.models.document import Document
 
 # Namespaces
@@ -159,7 +160,7 @@ def document_to_dc_xml(
     add_element("language", dc.get("language", ""))
     add_element("rights", dc.get("rights", ""))
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)
 
 
 def document_to_dc_json(

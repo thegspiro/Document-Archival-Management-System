@@ -63,7 +63,7 @@ class TestTokenCreation:
         mock_settings.SECRET_KEY = "test-secret-key-64-chars-long-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         token, expires = AuthService._create_access_token(user_id=42)
         payload = jwt.decode(token, mock_settings.SECRET_KEY, algorithms=[ALGORITHM])
-        assert payload["sub"] == 42
+        assert payload["sub"] == "42"
         assert payload["type"] == "access"
         assert "exp" in payload
 

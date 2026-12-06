@@ -27,7 +27,7 @@ from app.services.auth_service import ALGORITHM, AuthService
 def _make_access_token(user_id: int) -> str:
     """Create a valid JWT access token for testing."""
     payload = {
-        "sub": user_id,
+        "sub": str(user_id),
         "exp": datetime.now(tz=timezone.utc) + timedelta(minutes=15),
         "type": "access",
     }

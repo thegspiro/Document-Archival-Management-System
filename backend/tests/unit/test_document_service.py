@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.models.audit_log import AuditLog
+from app.models.document import Document
 from app.services.document_service import DocumentService
 
 
@@ -130,7 +132,10 @@ class TestCreateDocument:
 
         # Accession was auto-generated
         mock_gen.assert_called_once()
-        db.add.assert_called_once()
+        added = [c.args[0] for c in db.add.call_args_list]
+        assert [type(o) for o in added] == [Document, AuditLog]
+        assert added[0].accession_number == "2026-0099"
+        assert added[1].action == "document.create"
         db.flush.assert_called()
 
     @pytest.mark.asyncio
@@ -158,7 +163,8 @@ class TestCreateDocument:
             created_by=42,
         )
 
-        added_obj = db.add.call_args[0][0]
+        added_obj = db.add.call_args_list[0].args[0]
+        assert isinstance(added_obj, Document)
         assert added_obj.created_by == 42
 
 
