@@ -7,11 +7,13 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.arrangement import ArrangementNode
 from app.models.authority_record import AuthorityRecord
 from app.models.document import Document
 from app.models.document_file import DocumentFile
 from app.models.document_page import DocumentPage
+from app.models.document_version_group import DocumentVersionGroup
 from app.models.event import Event
 from app.models.event_document_link import EventDocumentLink
 from app.models.exhibition import Exhibition, ExhibitionPage, ExhibitionPageBlock
@@ -171,9 +173,10 @@ class TestPublicDocuments:
         resp = await client.get(f"/api/v1/public/documents/{archive['public'].id}")
         assert resp.status_code == 200, resp.text
         body = resp.json()
-        assert body["document"]["title"] == "Public letter"
-        assert "appraisal_notes" not in body["document"]
-        assert body["content_advisory"] is None
+        assert body["title"] == "Public letter"
+        assert body["creator"]["authorized_name"] == "Doe, Jane"
+        assert "appraisal_notes" not in body
+        assert body["has_content_advisory"] is False
         for key in ("private", "embargoed", "unavailable", "deaccessioned"):
             resp = await client.get(f"/api/v1/public/documents/{archive[key].id}")
             assert resp.status_code == 404, key
@@ -184,7 +187,8 @@ class TestPublicDocuments:
         archive["fonds"].has_content_advisory = True
         await db_session.flush()
         resp = await client.get(f"/api/v1/public/documents/{archive['public'].id}")
-        assert resp.json()["content_advisory"].startswith("This item may contain language")
+        assert resp.json()["has_content_advisory"] is True
+        assert resp.json()["content_advisory_note"].startswith("This item may contain language")
 
     async def test_pages_withhold_non_public_content(
         self, client: AsyncClient, archive, db_session: AsyncSession
@@ -342,3 +346,142 @@ class TestPermanentUrls:
         assert resp.status_code == 301
         assert resp.headers["location"].endswith("/d/2026-1004")
         assert (await client.get("/ark/99999/2026-1004")).status_code == 404
+
+
+class TestPublicReviewFixes:
+    async def test_files_with_hidden_pages_are_not_downloadable(
+        self, client: AsyncClient, archive, db_session: AsyncSession, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(settings, "STORAGE_ROOT", str(tmp_path))
+        (tmp_path / "page.html").write_text("<script>alert(1)</script>")
+        doc_id = archive["public"].id
+        shown = DocumentFile(
+            document_id=doc_id, filename="page.html", stored_path="page.html", mime_type="text/html"
+        )
+        hidden = DocumentFile(document_id=doc_id, filename="b.tif", stored_path="b.tif")
+        db_session.add_all([shown, hidden])
+        await db_session.flush()
+        db_session.add(DocumentPage(document_file_id=hidden.id, page_number=1))
+        await db_session.flush()
+
+        resp = await client.get(f"/api/v1/public/documents/{doc_id}")
+        assert [f["id"] for f in resp.json()["files"]] == [shown.id]
+        resp = await client.get(f"/api/v1/public/documents/{doc_id}/files/{hidden.id}")
+        assert resp.status_code == 404
+        resp = await client.get(f"/api/v1/public/documents/{doc_id}/files/{shown.id}")
+        assert resp.status_code == 200
+        assert resp.headers["content-disposition"].startswith("attachment")
+        assert resp.headers["content-type"] == "application/octet-stream"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    async def test_only_public_version_is_public(
+        self, client: AsyncClient, archive, db_session: AsyncSession
+    ) -> None:
+        v1, v2 = (
+            archive["public"],
+            Document(title="Rescan", accession_number="2026-1000.2", is_public=True),
+        )
+        db_session.add(v2)
+        await db_session.flush()
+        group = DocumentVersionGroup(
+            base_accession_number="2026-1000",
+            canonical_document_id=v1.id,
+            public_document_id=v2.id,
+            title="Letter",
+        )
+        db_session.add(group)
+        await db_session.flush()
+        v1.version_group_id = v2.version_group_id = group.id
+        await db_session.flush()
+
+        assert (await client.get(f"/api/v1/public/documents/{v1.id}")).status_code == 404
+        assert (await client.get(f"/api/v1/public/documents/{v2.id}")).status_code == 200
+        assert (await client.get("/d/2026-1000")).status_code == 410
+
+    async def test_block_content_is_sanitized_and_filtered(
+        self, client: AsyncClient, staff, archive
+    ) -> None:
+        cookies = auth_cookies(staff["archivist"])
+        ex_id = (
+            await client.post(
+                "/api/v1/exhibitions",
+                json={"title": "S", "slug": "s", "is_published": True},
+                cookies=cookies,
+            )
+        ).json()["id"]
+        await client.patch(
+            f"/api/v1/exhibitions/{ex_id}", json={"is_published": True}, cookies=cookies
+        )
+        page_id = (
+            await client.post(
+                f"/api/v1/exhibitions/{ex_id}/pages",
+                json={"title": "P", "slug": "p"},
+                cookies=cookies,
+            )
+        ).json()["id"]
+        blocks = f"/api/v1/exhibitions/{ex_id}/pages/{page_id}/blocks"
+        resp = await client.post(
+            blocks,
+            json={
+                "block_type": "html",
+                "content": {
+                    "html": '<p>ok</p><script>x()</script><a href="javascript:x()" onclick="y()">l</a>'
+                },
+            },
+            cookies=cookies,
+        )
+        html = resp.json()["content"]["html"]
+        assert "<script" not in html and "onclick" not in html and "javascript:" not in html
+        assert "<p>ok</p>" in html
+        for content in (
+            {
+                "items": [
+                    {"document_id": archive["public"].id},
+                    {"document_id": archive["private"].id, "caption": "secret"},
+                ]
+            },
+            {"items": 5},
+            {"document_id": archive["private"].id, "file_id": 9, "caption": "secret"},
+        ):
+            resp = await client.post(
+                blocks, json={"block_type": "gallery", "content": content}, cookies=cookies
+            )
+            assert resp.status_code == 201, resp.text
+
+        resp = await client.get("/api/v1/public/exhibitions/s")
+        assert resp.json()["title"] == "S"
+        assert [p["slug"] for p in resp.json()["pages"]] == ["p"]
+        resp = await client.get("/api/v1/public/exhibitions/s/pages/p")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["title"] == "P" and body["exhibition"]["slug"] == "s"
+        assert "secret" not in resp.text
+        assert body["blocks"][1]["content"]["items"] == [{"document_id": archive["public"].id}]
+        assert "document_id" not in body["blocks"][3]["content"]
+
+    async def test_parent_page_delete_conflicts(self, client: AsyncClient, staff) -> None:
+        cookies = auth_cookies(staff["admin"])
+        ex_id = (
+            await client.post(
+                "/api/v1/exhibitions", json={"title": "T", "slug": "t"}, cookies=cookies
+            )
+        ).json()["id"]
+        parent = (
+            await client.post(
+                f"/api/v1/exhibitions/{ex_id}/pages",
+                json={"title": "A", "slug": "a"},
+                cookies=cookies,
+            )
+        ).json()["id"]
+        child = (
+            await client.post(
+                f"/api/v1/exhibitions/{ex_id}/pages",
+                json={"title": "B", "slug": "b", "parent_page_id": parent},
+                cookies=cookies,
+            )
+        ).json()["id"]
+        resp = await client.delete(f"/api/v1/exhibitions/{ex_id}/pages/{parent}", cookies=cookies)
+        assert resp.status_code == 409
+        for page in (child, parent):
+            resp = await client.delete(f"/api/v1/exhibitions/{ex_id}/pages/{page}", cookies=cookies)
+            assert resp.status_code == 204
