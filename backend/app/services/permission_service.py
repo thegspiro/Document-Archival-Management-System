@@ -204,7 +204,7 @@ class PermissionService:
             chain: list[int] = []
             result = default
             current: int | None = node_id
-            while current is not None:
+            while current is not None and current not in chain:
                 if current in resolved:
                     result = resolved[current]
                     break
