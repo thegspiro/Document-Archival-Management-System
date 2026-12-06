@@ -15,11 +15,13 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
+from app.schemas.document import DocumentResponse
+from app.services.search_service import SearchService
 
 router = APIRouter()
 
 
-@router.get("/search", response_model=PaginatedResponse[Any])
+@router.get("/search", response_model=PaginatedResponse[DocumentResponse])
 async def search_documents(
     q: str | None = Query(None, description="Full-text query"),
     creator_id: int | None = Query(None, description="Filter by authority record (creator)"),
@@ -47,9 +49,7 @@ async def search_documents(
     general_note, and OCR text. Results are ranked by relevance. Version filter
     automatically restricts to canonical versions only.
     """
-    from app.services import search_service
-
-    return await search_service.search(
+    return await SearchService.search(
         db,
         q=q,
         creator_id=creator_id,
@@ -66,7 +66,7 @@ async def search_documents(
         is_public=is_public,
         page=page,
         per_page=per_page,
-        user=current_user,
+        viewer=current_user,
     )
 
 

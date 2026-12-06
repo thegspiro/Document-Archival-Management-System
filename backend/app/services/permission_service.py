@@ -8,7 +8,7 @@ Permission resolution order (highest priority wins):
 5. Global role default (no collection-specific grant)
 """
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, false, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.arrangement import ArrangementNode
@@ -156,6 +156,75 @@ class PermissionService:
             if defaults.get(action, False):
                 return True
         return False
+
+    @staticmethod
+    async def view_filter(
+        db: AsyncSession,
+        *,
+        user: User,
+        node_column: ColumnElement,
+    ) -> ColumnElement | None:
+        """Return a WHERE clause limiting *node_column* to nodes *user* may view.
+
+        Applies the same resolution order as :meth:`check_permission`, evaluated
+        in memory over the whole arrangement tree so list and search queries can
+        filter in SQL.  Returns ``None`` when no restriction applies.
+        """
+        if user.is_superadmin:
+            return None
+
+        role_names = {ur.role.name for ur in user.user_roles}
+        role_ids = [ur.role_id for ur in user.user_roles]
+        default = PermissionService._global_default(role_names, "can_view")
+
+        conditions = [CollectionPermission.user_id == user.id]
+        if role_ids:
+            conditions.append(CollectionPermission.role_id.in_(role_ids))
+        perms = (
+            await db.execute(select(CollectionPermission).where(or_(*conditions)))
+        ).scalars().all()
+        if not perms:
+            return None if default else false()
+
+        user_rules: dict[int, bool] = {}
+        role_rules: dict[int, bool] = {}
+        for perm in perms:
+            node = perm.arrangement_node_id
+            if perm.user_id == user.id:
+                user_rules[node] = bool(perm.can_view)
+            else:
+                role_rules[node] = role_rules.get(node, False) or bool(perm.can_view)
+
+        parents: dict[int, int | None] = dict(
+            (await db.execute(select(ArrangementNode.id, ArrangementNode.parent_id))).all()
+        )
+        resolved: dict[int, bool] = {}
+
+        def can_view(node_id: int) -> bool:
+            chain: list[int] = []
+            result = default
+            current: int | None = node_id
+            while current is not None and current not in chain:
+                if current in resolved:
+                    result = resolved[current]
+                    break
+                chain.append(current)
+                if current in user_rules:
+                    result = user_rules[current]
+                    break
+                if current in role_rules:
+                    result = role_rules[current]
+                    break
+                current = parents.get(current)
+            for visited in chain:
+                resolved[visited] = result
+            return result
+
+        allowed = [node_id for node_id in parents if can_view(node_id)]
+        if default and len(allowed) == len(parents):
+            return None
+        node_clause = node_column.in_(allowed) if allowed else false()
+        return or_(node_column.is_(None), node_clause) if default else node_clause
 
     @staticmethod
     async def require_permission(

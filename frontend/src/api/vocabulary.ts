@@ -1,4 +1,5 @@
 /** Vocabulary API calls. */
+import type { PaginatedResponse } from '../types/api';
 import apiClient from './client';
 
 export interface VocabularyDomain {
@@ -22,8 +23,21 @@ export const vocabularyApi = {
   listDomains: () =>
     apiClient.get<VocabularyDomain[]>('/vocabulary/domains').then((r) => r.data),
 
-  getTerms: (domainId: number) =>
-    apiClient.get<VocabularyTerm[]>(`/vocabulary/domains/${domainId}/terms`).then((r) => r.data),
+  getTerms: async (domainId: number): Promise<VocabularyTerm[]> => {
+    const terms: VocabularyTerm[] = [];
+    let page = 1;
+    let pages = 1;
+    do {
+      const { data } = await apiClient.get<PaginatedResponse<VocabularyTerm>>(
+        `/vocabulary/domains/${domainId}/terms`,
+        { params: { page, per_page: 100 } },
+      );
+      terms.push(...data.items);
+      pages = data.pages;
+      page += 1;
+    } while (page <= pages);
+    return terms;
+  },
 
   createTerm: (domainId: number, data: { term: string; definition?: string }) =>
     apiClient.post<VocabularyTerm>(`/vocabulary/domains/${domainId}/terms`, data).then((r) => r.data),

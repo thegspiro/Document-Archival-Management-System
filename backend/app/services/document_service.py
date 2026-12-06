@@ -12,7 +12,9 @@ from app.models.document_term import DocumentTerm
 from app.models.review_queue import ReviewQueue
 from app.models.sequence import Sequence
 from app.models.system_setting import SystemSetting
+from app.models.user import User
 from app.services.audit_service import AuditService
+from app.services.permission_service import PermissionService
 
 
 class DocumentService:
@@ -104,6 +106,7 @@ class DocumentService:
             detail={"title": doc.title, "accession_number": doc.accession_number},
             ip_address=ip_address,
         )
+        await db.refresh(doc)
         return doc
 
     # ------------------------------------------------------------------
@@ -133,6 +136,7 @@ class DocumentService:
         review_status: str | None = None,
         inbox_status: str | None = None,
         accession_number: str | None = None,
+        viewer: User | None = None,
     ) -> dict:
         """Return a paginated, filtered list of documents.
 
@@ -151,6 +155,13 @@ class DocumentService:
                     Document.is_canonical_version.is_(True),
                 )
             )
+
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
 
         if node_id is not None:
             query = query.where(Document.arrangement_node_id == node_id)
@@ -235,6 +246,7 @@ class DocumentService:
             detail=changes,
             ip_address=ip_address,
         )
+        await db.refresh(doc)
         return doc
 
     # ------------------------------------------------------------------

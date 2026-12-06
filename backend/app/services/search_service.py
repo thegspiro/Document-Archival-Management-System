@@ -12,6 +12,8 @@ from app.models.document_file import DocumentFile
 from app.models.document_location_link import DocumentLocationLink
 from app.models.document_term import DocumentTerm
 from app.models.event_document_link import EventDocumentLink
+from app.models.user import User
+from app.services.permission_service import PermissionService
 
 
 class SearchService:
@@ -41,6 +43,7 @@ class SearchService:
         is_public: bool | None = None,
         page: int = 1,
         per_page: int = 25,
+        viewer: User | None = None,
     ) -> dict[str, Any]:
         """Execute a search query and return paginated results.
 
@@ -69,8 +72,6 @@ class SearchService:
                 "MATCH(documents.title, documents.scope_and_content, documents.general_note) "
                 "AGAINST(:q IN NATURAL LANGUAGE MODE)"
             )
-            query = query.where(ft_expr.bindparams(q=q))
-
             # Also search OCR text in document_files and include those document IDs.
             ocr_subq = (
                 select(DocumentFile.document_id)
@@ -87,6 +88,13 @@ class SearchService:
                     Document.id.in_(ocr_subq),
                 )
             )
+
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
 
         # ------------------------------------------------------------------
         # Faceted filters

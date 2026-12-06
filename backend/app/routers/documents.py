@@ -30,6 +30,9 @@ from app.schemas.common import (
     MessageResponse,
     PaginatedResponse,
 )
+from app.schemas.document import DocumentResponse
+from app.services.document_service import DocumentService
+from app.services.permission_service import PermissionService
 
 router = APIRouter()
 
@@ -290,15 +293,13 @@ async def list_documents(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List documents with pagination and optional filters."""
-    from app.services import document_service
-
-    return await document_service.list_documents(
-        db, page=page, per_page=per_page, accession=accession,
-        inbox_status=inbox_status, user=current_user,
+    return await DocumentService.list_documents(
+        db, page=page, per_page=per_page, accession_number=accession,
+        inbox_status=inbox_status, viewer=current_user,
     )
 
 
-@router.post("", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def create_document(
     body: DocumentCreate,
     db: AsyncSession = Depends(get_db),
@@ -307,27 +308,29 @@ async def create_document(
     )),
 ) -> Any:
     """Create a new document record."""
-    from app.services import document_service
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=body.arrangement_node_id, action="can_create"
+    )
+    return await DocumentService.create_document(
+        db, data=body.model_dump(), created_by=current_user.id
+    )
 
-    return await document_service.create_document(db, body, current_user)
 
-
-@router.get("/{document_id}", response_model=DocumentOut)
+@router.get("/{document_id}", response_model=DocumentResponse)
 async def get_document(
     document_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Retrieve a single document by ID."""
-    from app.services import document_service
-
-    doc = await document_service.get_document(db, document_id, current_user)
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc = await DocumentService.get_document(db, document_id=document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_view"
+    )
     return doc
 
 
-@router.patch("/{document_id}", response_model=DocumentOut)
+@router.patch("/{document_id}", response_model=DocumentResponse)
 async def update_document(
     document_id: int,
     body: DocumentUpdate,
@@ -337,12 +340,22 @@ async def update_document(
     )),
 ) -> Any:
     """Update document metadata fields."""
-    from app.services import document_service
-
-    doc = await document_service.update_document(db, document_id, body, current_user)
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
-    return doc
+    data = body.model_dump(exclude_unset=True)
+    doc = await DocumentService.get_document(db, document_id=document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_edit"
+    )
+    new_node_id = data.get("arrangement_node_id", doc.arrangement_node_id)
+    if new_node_id != doc.arrangement_node_id:
+        await PermissionService.require_permission(
+            db, user=current_user, node_id=new_node_id, action="can_create"
+        )
+    return await DocumentService.update_document(
+        db,
+        document_id=document_id,
+        data=data,
+        acting_user_id=current_user.id,
+    )
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -352,11 +365,13 @@ async def delete_document(
     current_user: User = Depends(require_role("superadmin", "admin")),
 ) -> None:
     """Delete a document. Prefer the deaccession workflow for permanent removal."""
-    from app.services import document_service
-
-    success = await document_service.delete_document(db, document_id, current_user)
-    if not success:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc = await DocumentService.get_document(db, document_id=document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_delete"
+    )
+    await DocumentService.delete_document(
+        db, document_id=document_id, acting_user_id=current_user.id
+    )
 
 
 # ---------------------------------------------------------------------------
