@@ -91,6 +91,8 @@ class VocabularyService:
         term: str,
         definition: str | None = None,
         broader_term_id: int | None = None,
+        is_active: bool = True,
+        sort_order: int = 0,
         created_by: int | None = None,
         ip_address: str | None = None,
     ) -> VocabularyTerm:
@@ -118,6 +120,8 @@ class VocabularyService:
             term=term,
             definition=definition,
             broader_term_id=broader_term_id,
+            is_active=is_active,
+            sort_order=sort_order,
             created_by=created_by,
         )
         db.add(vt)
@@ -163,6 +167,36 @@ class VocabularyService:
             query.order_by(VocabularyTerm.sort_order, VocabularyTerm.term)
         )
         return list(result.scalars().all())
+
+    @staticmethod
+    async def list_terms_paginated(
+        db: AsyncSession,
+        *,
+        domain_id: int,
+        page: int = 1,
+        per_page: int = 25,
+        q: str | None = None,
+    ) -> dict[str, Any]:
+        """Return a paginated page of terms in a domain, optionally filtered by *q*."""
+        await VocabularyService.get_domain(db, domain_id=domain_id)
+        query = select(VocabularyTerm).where(VocabularyTerm.domain_id == domain_id)
+        if q:
+            query = query.where(VocabularyTerm.term.ilike(f"%{q}%"))
+        total = (
+            await db.execute(select(func.count()).select_from(query.subquery()))
+        ).scalar_one()
+        result = await db.execute(
+            query.order_by(VocabularyTerm.sort_order, VocabularyTerm.term)
+            .offset((page - 1) * per_page)
+            .limit(per_page)
+        )
+        return {
+            "items": list(result.scalars().all()),
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "pages": (total + per_page - 1) // per_page,
+        }
 
     @staticmethod
     async def update_term(
