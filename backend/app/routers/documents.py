@@ -31,6 +31,7 @@ from app.schemas.common import (
     PaginatedResponse,
 )
 from app.services.document_service import DocumentService
+from app.services.permission_service import PermissionService
 
 router = APIRouter()
 
@@ -293,7 +294,7 @@ async def list_documents(
     """List documents with pagination and optional filters."""
     return await DocumentService.list_documents(
         db, page=page, per_page=per_page, accession_number=accession,
-        inbox_status=inbox_status,
+        inbox_status=inbox_status, viewer=current_user,
     )
 
 
@@ -306,6 +307,9 @@ async def create_document(
     )),
 ) -> Any:
     """Create a new document record."""
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=body.arrangement_node_id, action="can_create"
+    )
     return await DocumentService.create_document(
         db, data=body.model_dump(), created_by=current_user.id
     )
@@ -318,7 +322,11 @@ async def get_document(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Retrieve a single document by ID."""
-    return await DocumentService.get_document(db, document_id=document_id)
+    doc = await DocumentService.get_document(db, document_id=document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_view"
+    )
+    return doc
 
 
 @router.patch("/{document_id}", response_model=DocumentOut)
@@ -331,10 +339,20 @@ async def update_document(
     )),
 ) -> Any:
     """Update document metadata fields."""
+    data = body.model_dump(exclude_unset=True)
+    doc = await DocumentService.get_document(db, document_id=document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_edit"
+    )
+    new_node_id = data.get("arrangement_node_id", doc.arrangement_node_id)
+    if new_node_id != doc.arrangement_node_id:
+        await PermissionService.require_permission(
+            db, user=current_user, node_id=new_node_id, action="can_create"
+        )
     return await DocumentService.update_document(
         db,
         document_id=document_id,
-        data=body.model_dump(exclude_unset=True),
+        data=data,
         acting_user_id=current_user.id,
     )
 
@@ -346,6 +364,10 @@ async def delete_document(
     current_user: User = Depends(require_role("superadmin", "admin")),
 ) -> None:
     """Delete a document. Prefer the deaccession workflow for permanent removal."""
+    doc = await DocumentService.get_document(db, document_id=document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_delete"
+    )
     await DocumentService.delete_document(
         db, document_id=document_id, acting_user_id=current_user.id
     )

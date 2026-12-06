@@ -66,6 +66,7 @@ async def search_documents(
         is_public=is_public,
         page=page,
         per_page=per_page,
+        viewer=current_user,
     )
 
 

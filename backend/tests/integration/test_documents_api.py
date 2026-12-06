@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.arrangement import ArrangementNode
+from app.models.collection_permission import CollectionPermission
 from app.models.document import Document
 from app.models.user import Role, User, UserRole
 from app.services.auth_service import ALGORITHM, AuthService
@@ -434,3 +435,82 @@ class TestDeleteDocument:
             cookies={"access_token": token},
         )
         assert response.status_code == 204
+
+
+# ---------------------------------------------------------------------------
+# Collection-level permissions
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def restricted_document(
+    db_session: AsyncSession, viewer_role: Role, archivist_user: User
+) -> Document:
+    node = ArrangementNode(level_type="fonds", title="Restricted Fonds")
+    db_session.add(node)
+    await db_session.flush()
+    db_session.add_all([
+        CollectionPermission(arrangement_node_id=node.id, role_id=viewer_role.id),
+        CollectionPermission(
+            arrangement_node_id=node.id, user_id=archivist_user.id, can_view=True
+        ),
+    ])
+    doc = Document(
+        title="Restricted Letter",
+        accession_number="2026-0099",
+        arrangement_node_id=node.id,
+        inbox_status="inbox",
+        description_status="draft",
+    )
+    db_session.add(doc)
+    await db_session.flush()
+    return doc
+
+
+class TestCollectionPermissions:
+    """Collection permissions apply to document reads and writes."""
+
+    @pytest.mark.asyncio
+    async def test_get_denied_by_role_permission(
+        self, client: AsyncClient, viewer_user: User, restricted_document: Document
+    ) -> None:
+        token = _make_access_token(viewer_user.id)
+        response = await client.get(
+            f"/api/v1/documents/{restricted_document.id}",
+            cookies={"access_token": token},
+        )
+        assert response.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_list_and_search_exclude_restricted(
+        self,
+        client: AsyncClient,
+        viewer_user: User,
+        sample_document: Document,
+        restricted_document: Document,
+    ) -> None:
+        token = _make_access_token(viewer_user.id)
+        for url in ("/api/v1/documents", "/api/v1/search"):
+            response = await client.get(url, cookies={"access_token": token})
+            assert response.status_code == 200
+            ids = {item["id"] for item in response.json()["items"]}
+            assert sample_document.id in ids
+            assert restricted_document.id not in ids
+
+    @pytest.mark.asyncio
+    async def test_update_denied_by_user_permission(
+        self, client: AsyncClient, archivist_user: User, restricted_document: Document
+    ) -> None:
+        token = _make_access_token(archivist_user.id)
+        assert (
+            await client.get(
+                f"/api/v1/documents/{restricted_document.id}",
+                cookies={"access_token": token},
+            )
+        ).status_code == 200
+        response = await client.patch(
+            f"/api/v1/documents/{restricted_document.id}",
+            json={"title": "Changed"},
+            cookies={"access_token": token},
+        )
+        assert response.status_code == 403
