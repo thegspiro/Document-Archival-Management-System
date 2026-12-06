@@ -4,9 +4,10 @@ Follows the Omeka S exhibit builder pattern: exhibitions contain pages,
 pages contain blocks, blocks reference documents and other entities.
 """
 
+from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +15,7 @@ from app.database import get_db
 from app.deps import get_current_user, require_role
 from app.models.user import User
 from app.schemas.common import MessageResponse, PaginatedResponse
+from app.services.exhibition_service import ExhibitionService
 
 router = APIRouter()
 
@@ -55,7 +57,13 @@ class ExhibitionOut(BaseModel):
     slug: str
     subtitle: str | None = None
     description: str | None = None
+    credits: str | None = None
+    cover_image_path: str | None = None
+    header_image_path: str | None = None
+    accent_color: str | None = None
+    show_summary_page: bool = True
     is_published: bool = False
+    published_at: datetime | None = None
     sort_order: int = 0
 
     class Config:
@@ -142,9 +150,8 @@ async def list_exhibitions(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List all exhibitions with pagination."""
-    from app.services import exhibition_service
 
-    return await exhibition_service.list_exhibitions(db, page=page, per_page=per_page)
+    return await ExhibitionService.list_exhibitions(db, page=page, per_page=per_page)
 
 
 @router.post("", response_model=ExhibitionOut, status_code=status.HTTP_201_CREATED)
@@ -156,9 +163,10 @@ async def create_exhibition(
     )),
 ) -> Any:
     """Create a new exhibition."""
-    from app.services import exhibition_service
 
-    return await exhibition_service.create_exhibition(db, body, current_user)
+    return await ExhibitionService.create_exhibition(
+        db, data=body.model_dump(), created_by=current_user.id
+    )
 
 
 @router.get("/{exhibition_id}", response_model=ExhibitionOut)
@@ -168,14 +176,8 @@ async def get_exhibition(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Retrieve a single exhibition by ID."""
-    from app.services import exhibition_service
 
-    exhibition = await exhibition_service.get_exhibition(db, exhibition_id)
-    if exhibition is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Exhibition not found"
-        )
-    return exhibition
+    return await ExhibitionService.get_exhibition(db, exhibition_id=exhibition_id)
 
 
 @router.patch("/{exhibition_id}", response_model=ExhibitionOut)
@@ -188,16 +190,13 @@ async def update_exhibition(
     )),
 ) -> Any:
     """Update an exhibition's metadata."""
-    from app.services import exhibition_service
 
-    exhibition = await exhibition_service.update_exhibition(
-        db, exhibition_id, body, current_user
+    return await ExhibitionService.update_exhibition(
+        db,
+        exhibition_id=exhibition_id,
+        data=body.model_dump(exclude_unset=True),
+        acting_user_id=current_user.id,
     )
-    if exhibition is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Exhibition not found"
-        )
-    return exhibition
 
 
 @router.delete("/{exhibition_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -207,15 +206,10 @@ async def delete_exhibition(
     current_user: User = Depends(require_role("superadmin", "admin")),
 ) -> None:
     """Delete an exhibition and all its pages and blocks."""
-    from app.services import exhibition_service
 
-    success = await exhibition_service.delete_exhibition(
-        db, exhibition_id, current_user
+    await ExhibitionService.delete_exhibition(
+        db, exhibition_id=exhibition_id, acting_user_id=current_user.id
     )
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Exhibition not found"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -230,9 +224,9 @@ async def list_pages(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """List all pages for an exhibition (tree structure)."""
-    from app.services import exhibition_service
 
-    return await exhibition_service.list_pages(db, exhibition_id)
+    await ExhibitionService.get_exhibition(db, exhibition_id=exhibition_id)
+    return await ExhibitionService.list_pages(db, exhibition_id=exhibition_id)
 
 
 @router.post(
@@ -249,10 +243,12 @@ async def create_page(
     )),
 ) -> Any:
     """Create a new page within an exhibition."""
-    from app.services import exhibition_service
 
-    return await exhibition_service.create_page(
-        db, exhibition_id, body, current_user
+    return await ExhibitionService.create_page(
+        db,
+        exhibition_id=exhibition_id,
+        data=body.model_dump(),
+        acting_user_id=current_user.id,
     )
 
 
@@ -264,14 +260,10 @@ async def get_page(
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Retrieve a single exhibition page with its blocks."""
-    from app.services import exhibition_service
 
-    page = await exhibition_service.get_page(db, exhibition_id, page_id)
-    if page is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Page not found"
-        )
-    return page
+    return await ExhibitionService.get_page(
+        db, exhibition_id=exhibition_id, page_id=page_id
+    )
 
 
 @router.patch("/{exhibition_id}/pages/{page_id}", response_model=PageOut)
@@ -285,16 +277,14 @@ async def update_page(
     )),
 ) -> Any:
     """Update an exhibition page."""
-    from app.services import exhibition_service
 
-    page = await exhibition_service.update_page(
-        db, exhibition_id, page_id, body, current_user
+    return await ExhibitionService.update_page(
+        db,
+        exhibition_id=exhibition_id,
+        page_id=page_id,
+        data=body.model_dump(exclude_unset=True),
+        acting_user_id=current_user.id,
     )
-    if page is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Page not found"
-        )
-    return page
 
 
 @router.delete(
@@ -308,15 +298,10 @@ async def delete_page(
     current_user: User = Depends(require_role("superadmin", "admin")),
 ) -> None:
     """Delete an exhibition page and all its blocks."""
-    from app.services import exhibition_service
 
-    success = await exhibition_service.delete_page(
-        db, exhibition_id, page_id, current_user
+    await ExhibitionService.delete_page(
+        db, exhibition_id=exhibition_id, page_id=page_id, acting_user_id=current_user.id
     )
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Page not found"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -339,10 +324,13 @@ async def create_block(
     )),
 ) -> Any:
     """Add a content block to an exhibition page."""
-    from app.services import exhibition_service
 
-    return await exhibition_service.create_block(
-        db, exhibition_id, page_id, body, current_user
+    return await ExhibitionService.create_block(
+        db,
+        exhibition_id=exhibition_id,
+        page_id=page_id,
+        data=body.model_dump(),
+        acting_user_id=current_user.id,
     )
 
 
@@ -361,16 +349,15 @@ async def update_block(
     )),
 ) -> Any:
     """Update a content block."""
-    from app.services import exhibition_service
 
-    block = await exhibition_service.update_block(
-        db, exhibition_id, page_id, block_id, body, current_user
+    return await ExhibitionService.update_block(
+        db,
+        exhibition_id=exhibition_id,
+        page_id=page_id,
+        block_id=block_id,
+        data=body.model_dump(exclude_unset=True),
+        acting_user_id=current_user.id,
     )
-    if block is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Block not found"
-        )
-    return block
 
 
 @router.delete(
@@ -385,15 +372,14 @@ async def delete_block(
     current_user: User = Depends(require_role("superadmin", "admin")),
 ) -> None:
     """Remove a content block from an exhibition page."""
-    from app.services import exhibition_service
 
-    success = await exhibition_service.delete_block(
-        db, exhibition_id, page_id, block_id, current_user
+    await ExhibitionService.delete_block(
+        db,
+        exhibition_id=exhibition_id,
+        page_id=page_id,
+        block_id=block_id,
+        acting_user_id=current_user.id,
     )
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Block not found"
-        )
 
 
 @router.post(
@@ -410,9 +396,12 @@ async def reorder_blocks(
     )),
 ) -> MessageResponse:
     """Set the sort order for all blocks on a page."""
-    from app.services import exhibition_service
 
-    await exhibition_service.reorder_blocks(
-        db, exhibition_id, page_id, body.block_ids, current_user
+    await ExhibitionService.reorder_blocks(
+        db,
+        exhibition_id=exhibition_id,
+        page_id=page_id,
+        block_ids=body.block_ids,
+        acting_user_id=current_user.id,
     )
     return MessageResponse(detail="Blocks reordered")
