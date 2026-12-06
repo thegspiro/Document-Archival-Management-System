@@ -3,8 +3,15 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, Enum, ForeignKey,
-    Integer, String, Text, UniqueConstraint,
+    BigInteger,
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.mysql import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -38,8 +45,18 @@ class Exhibition(Base, IDMixin, TimestampMixin):
         BigInteger, ForeignKey("users.id"), nullable=True
     )
 
-    pages: Mapped[list["ExhibitionPage"]] = relationship(back_populates="exhibition", lazy="selectin")
-    tags: Mapped[list["ExhibitionTag"]] = relationship(back_populates="exhibition", lazy="selectin")
+    pages: Mapped[list["ExhibitionPage"]] = relationship(
+        back_populates="exhibition",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    tags: Mapped[list["ExhibitionTag"]] = relationship(
+        back_populates="exhibition",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class ExhibitionTag(Base, IDMixin):
@@ -49,7 +66,7 @@ class ExhibitionTag(Base, IDMixin):
     )
 
     exhibition_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("exhibitions.id"), nullable=False
+        BigInteger, ForeignKey("exhibitions.id", ondelete="CASCADE"), nullable=False
     )
     term_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("vocabulary_terms.id"), nullable=False
@@ -65,7 +82,7 @@ class ExhibitionPage(Base, IDMixin, TimestampMixin):
     )
 
     exhibition_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("exhibitions.id"), nullable=False
+        BigInteger, ForeignKey("exhibitions.id", ondelete="CASCADE"), nullable=False
     )
     parent_page_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("exhibition_pages.id"), nullable=True
@@ -78,7 +95,10 @@ class ExhibitionPage(Base, IDMixin, TimestampMixin):
 
     exhibition: Mapped["Exhibition"] = relationship(back_populates="pages")
     blocks: Mapped[list["ExhibitionPageBlock"]] = relationship(
-        back_populates="page", lazy="selectin"
+        back_populates="page",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
 
@@ -86,7 +106,7 @@ class ExhibitionPageBlock(Base, IDMixin, TimestampMixin):
     __tablename__ = "exhibition_page_blocks"
 
     page_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("exhibition_pages.id"), nullable=False
+        BigInteger, ForeignKey("exhibition_pages.id", ondelete="CASCADE"), nullable=False
     )
     block_type: Mapped[str] = mapped_column(BLOCK_TYPE_ENUM, nullable=False)
     content: Mapped[dict] = mapped_column(JSON, nullable=False)
