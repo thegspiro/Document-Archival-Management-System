@@ -11,6 +11,7 @@ from app.database import get_db
 from app.deps import get_current_user, require_role
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
+from app.schemas.links import LinkedDocument, LinkedEvent
 from app.services.location_service import LocationService
 
 router = APIRouter()
@@ -79,6 +80,7 @@ class DocumentLocationLinkOut(BaseModel):
     location_id: int
     link_type: str
     notes: str | None = None
+    document: LinkedDocument
 
     class Config:
         from_attributes = True
@@ -90,6 +92,7 @@ class EventLocationLinkOut(BaseModel):
     location_id: int
     link_type: str
     notes: str | None = None
+    event: LinkedEvent
 
     class Config:
         from_attributes = True
@@ -190,7 +193,7 @@ async def list_location_documents(
 
     await LocationService.get(db, location_id=location_id)
     return await LocationService.get_linked_documents(
-        db, location_id=location_id, page=page, per_page=per_page,
+        db, location_id=location_id, page=page, per_page=per_page, viewer=current_user,
     )
 
 

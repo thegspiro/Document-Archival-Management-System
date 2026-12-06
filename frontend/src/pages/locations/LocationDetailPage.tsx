@@ -20,13 +20,23 @@ export default function LocationDetailPage() {
 
   const docsQuery = useQuery({
     queryKey: ['locations', locationId, 'documents'],
-    queryFn: () => apiClient.get(`/locations/${locationId}/documents`).then((r) => r.data),
+    queryFn: () => apiClient
+        .get<{ items: Array<{ document: { id: number; title: string; date_display?: string } }> }>(
+          `/locations/${locationId}/documents`,
+          { params: { per_page: 100 } },
+        )
+        .then((r) => r.data.items.map((link) => link.document)),
     enabled: !Number.isNaN(locationId),
   });
 
   const eventsQuery = useQuery({
     queryKey: ['locations', locationId, 'events'],
-    queryFn: () => apiClient.get(`/locations/${locationId}/events`).then((r) => r.data),
+    queryFn: () => apiClient
+        .get<{ items: Array<{ event: { id: number; title: string; date_display?: string } }> }>(
+          `/locations/${locationId}/events`,
+          { params: { per_page: 100 } },
+        )
+        .then((r) => r.data.items.map((link) => link.event)),
     enabled: !Number.isNaN(locationId),
   });
 

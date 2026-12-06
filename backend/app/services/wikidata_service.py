@@ -22,7 +22,8 @@ class WikidataService:
     @staticmethod
     def _is_fresh(record: AuthorityRecord) -> bool:
         synced = record.wikidata_last_synced_at
-        if synced is None or record.wikidata_enrichment is None:
+        enrichment = record.wikidata_enrichment
+        if synced is None or enrichment is None or "error" in enrichment:
             return False
         if synced.tzinfo is None:
             synced = synced.replace(tzinfo=timezone.utc)

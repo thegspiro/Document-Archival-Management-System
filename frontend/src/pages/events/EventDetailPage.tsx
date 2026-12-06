@@ -75,11 +75,11 @@ export default function EventDetailPage() {
         {docsQuery.data && Array.isArray(docsQuery.data) && docsQuery.data.length === 0 && <p className="text-gray-500 dark:text-gray-400 text-sm">No documents linked.</p>}
         {docsQuery.data && Array.isArray(docsQuery.data) && docsQuery.data.length > 0 && (
           <ul className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-100 dark:divide-gray-700">
-            {(docsQuery.data as Array<{ id: number; document?: { id: number; title: string } }>).map((link) => (
+            {(docsQuery.data as Array<{ id: number; document_id: number; document?: { id: number; title: string } }>).map((link) => (
               <li key={link.id} className="px-4 py-3">
-                <Link to={`/archive/documents/${link.document?.id ?? link.id}`}
+                <Link to={`/archive/documents/${link.document?.id ?? link.document_id}`}
                   className="text-blue-700 dark:text-blue-400 hover:underline font-medium text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus,#005fcc)] rounded">
-                  {link.document?.title ?? `Document #${link.id}`}
+                  {link.document?.title ?? `Document #${link.document_id}`}
                 </Link>
               </li>
             ))}
@@ -94,11 +94,11 @@ export default function EventDetailPage() {
         {authQuery.data && Array.isArray(authQuery.data) && authQuery.data.length === 0 && <p className="text-gray-500 dark:text-gray-400 text-sm">No people linked.</p>}
         {authQuery.data && Array.isArray(authQuery.data) && authQuery.data.length > 0 && (
           <ul className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-100 dark:divide-gray-700">
-            {(authQuery.data as Array<{ id: number; authority?: { id: number; authorized_name: string } }>).map((link) => (
+            {(authQuery.data as Array<{ id: number; authority_id: number; authority?: { id: number; authorized_name: string } }>).map((link) => (
               <li key={link.id} className="px-4 py-3">
-                <Link to={`/people/${link.authority?.id ?? link.id}`}
+                <Link to={`/people/${link.authority?.id ?? link.authority_id}`}
                   className="text-blue-700 dark:text-blue-400 hover:underline font-medium text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus,#005fcc)] rounded">
-                  {link.authority?.authorized_name ?? `Authority #${link.id}`}
+                  {link.authority?.authorized_name ?? `Authority #${link.authority_id}`}
                 </Link>
               </li>
             ))}
@@ -113,11 +113,11 @@ export default function EventDetailPage() {
         {locsQuery.data && Array.isArray(locsQuery.data) && locsQuery.data.length === 0 && <p className="text-gray-500 dark:text-gray-400 text-sm">No locations linked.</p>}
         {locsQuery.data && Array.isArray(locsQuery.data) && locsQuery.data.length > 0 && (
           <ul className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-100 dark:divide-gray-700">
-            {(locsQuery.data as Array<{ id: number; location?: { id: number; authorized_name: string } }>).map((link) => (
+            {(locsQuery.data as Array<{ id: number; location_id: number; location?: { id: number; authorized_name: string } }>).map((link) => (
               <li key={link.id} className="px-4 py-3">
-                <Link to={`/locations/${link.location?.id ?? link.id}`}
+                <Link to={`/locations/${link.location?.id ?? link.location_id}`}
                   className="text-blue-700 dark:text-blue-400 hover:underline font-medium text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus,#005fcc)] rounded">
-                  {link.location?.authorized_name ?? `Location #${link.id}`}
+                  {link.location?.authorized_name ?? `Location #${link.location_id}`}
                 </Link>
               </li>
             ))}

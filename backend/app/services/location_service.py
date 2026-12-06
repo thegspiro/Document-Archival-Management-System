@@ -5,11 +5,15 @@ from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from app.models.document import Document
 from app.models.document_location_link import DocumentLocationLink
 from app.models.event_location_link import EventLocationLink
 from app.models.location import Location
+from app.models.user import User
 from app.services.audit_service import AuditService
+from app.services.permission_service import PermissionService
 
 
 class LocationService:
@@ -148,17 +152,29 @@ class LocationService:
         location_id: int,
         page: int = 1,
         per_page: int = 25,
+        viewer: User | None = None,
     ) -> dict:
-        """Return paginated document-location links for this location."""
-        query = select(DocumentLocationLink).where(
-            DocumentLocationLink.location_id == location_id
+        """Return paginated links to documents ``viewer`` may see."""
+        query = (
+            select(DocumentLocationLink)
+            .join(Document, Document.id == DocumentLocationLink.document_id)
+            .where(DocumentLocationLink.location_id == location_id)
         )
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar_one()
 
         offset = (page - 1) * per_page
         result = await db.execute(
-            query.order_by(DocumentLocationLink.id).offset(offset).limit(per_page)
+            query.options(selectinload(DocumentLocationLink.document))
+            .order_by(DocumentLocationLink.id)
+            .offset(offset)
+            .limit(per_page)
         )
         items = list(result.scalars().all())
         pages = (total + per_page - 1) // per_page if per_page else 0
@@ -185,7 +201,10 @@ class LocationService:
 
         offset = (page - 1) * per_page
         result = await db.execute(
-            query.order_by(EventLocationLink.id).offset(offset).limit(per_page)
+            query.options(selectinload(EventLocationLink.event))
+            .order_by(EventLocationLink.id)
+            .offset(offset)
+            .limit(per_page)
         )
         items = list(result.scalars().all())
         pages = (total + per_page - 1) // per_page if per_page else 0

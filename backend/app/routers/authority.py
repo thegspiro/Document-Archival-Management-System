@@ -16,6 +16,7 @@ from app.deps import get_current_user, require_role
 from app.models.user import User
 from app.schemas.common import MessageResponse, PaginatedResponse
 from app.schemas.document import DocumentResponse
+from app.schemas.links import LinkedDocument, LinkedEvent
 from app.services.authority_service import AuthorityService
 from app.services.ner_service import NerService
 from app.services.wikidata_service import WikidataService
@@ -95,7 +96,9 @@ class AuthorityRelationshipOut(BaseModel):
 
 
 class WikidataLinkRequest(BaseModel):
-    qid: str = Field(description="Wikidata Q identifier, e.g. Q42")
+    qid: str = Field(
+        pattern=r"^Q[1-9][0-9]*$", description="Wikidata Q identifier, e.g. Q42"
+    )
 
 
 class NerSuggestionOut(BaseModel):
@@ -114,6 +117,7 @@ class DocumentAuthorityLinkOut(BaseModel):
     authority_id: int
     role_id: int
     notes: str | None = None
+    document: LinkedDocument
 
     class Config:
         from_attributes = True
@@ -125,6 +129,7 @@ class EventAuthorityLinkOut(BaseModel):
     authority_id: int
     role_id: int
     notes: str | None = None
+    event: LinkedEvent
 
     class Config:
         from_attributes = True
@@ -284,7 +289,7 @@ async def list_authority_document_links(
     """List all document links for this authority (any role)."""
     await AuthorityService.get(db, record_id=authority_id)
     return await AuthorityService.get_document_links(
-        db, record_id=authority_id, page=page, per_page=per_page,
+        db, record_id=authority_id, page=page, per_page=per_page, viewer=current_user,
     )
 
 

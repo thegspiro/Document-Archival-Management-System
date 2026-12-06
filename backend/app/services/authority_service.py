@@ -5,8 +5,9 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.authority_record import AuthorityRecord
 from app.models.authority_relationship import AuthorityRelationship
@@ -188,16 +189,30 @@ class AuthorityService:
         record_id: int,
         page: int = 1,
         per_page: int = 25,
+        viewer: User | None = None,
     ) -> dict:
-        """Return all document links (any role) for this authority record."""
-        query = select(DocumentAuthorityLink).where(
-            DocumentAuthorityLink.authority_id == record_id
+        """Return document links (any role) for documents ``viewer`` may see."""
+        query = (
+            select(DocumentAuthorityLink)
+            .join(Document, Document.id == DocumentAuthorityLink.document_id)
+            .where(DocumentAuthorityLink.authority_id == record_id)
         )
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar_one()
 
         offset = (page - 1) * per_page
-        result = await db.execute(query.order_by(DocumentAuthorityLink.id).offset(offset).limit(per_page))
+        result = await db.execute(
+            query.options(selectinload(DocumentAuthorityLink.document))
+            .order_by(DocumentAuthorityLink.id)
+            .offset(offset)
+            .limit(per_page)
+        )
         items = list(result.scalars().all())
         pages = (total + per_page - 1) // per_page if per_page else 0
         return {"items": items, "total": total, "page": page, "per_page": per_page, "pages": pages}
@@ -302,6 +317,7 @@ class AuthorityService:
         """Return event links for this authority record."""
         result = await db.execute(
             select(EventAuthorityLink)
+            .options(selectinload(EventAuthorityLink.event))
             .where(EventAuthorityLink.authority_id == record_id)
             .order_by(EventAuthorityLink.id)
         )
@@ -328,8 +344,13 @@ class AuthorityService:
         record.wikidata_qid = qid
 
         enrichment = await AuthorityService._fetch_wikidata_enrichment(qid)
-        record.wikidata_enrichment = enrichment
-        record.wikidata_last_synced_at = datetime.now(tz=timezone.utc)
+        if "error" in enrichment:
+            # Keep the link but leave the cache empty so the next read retries.
+            record.wikidata_enrichment = None
+            record.wikidata_last_synced_at = None
+        else:
+            record.wikidata_enrichment = enrichment
+            record.wikidata_last_synced_at = datetime.now(tz=timezone.utc)
         await db.flush()
 
         await AuditService.log(
@@ -385,10 +406,29 @@ class AuthorityService:
                 detail="Authority record is not linked to Wikidata",
             )
 
-        enrichment = await AuthorityService._fetch_wikidata_enrichment(record.wikidata_qid)
-        record.wikidata_enrichment = enrichment
-        record.wikidata_last_synced_at = datetime.now(tz=timezone.utc)
-        await db.flush()
+        qid = record.wikidata_qid
+        enrichment = await AuthorityService._fetch_wikidata_enrichment(qid)
+        if "error" in enrichment:
+            # Do not cache failures; serve the error without touching the cache.
+            return enrichment
+
+        # Only store if the record is still linked to the QID that was fetched,
+        # so a relink during the HTTP call is never overwritten with stale data.
+        result = await db.execute(
+            update(AuthorityRecord)
+            .where(AuthorityRecord.id == record_id, AuthorityRecord.wikidata_qid == qid)
+            .values(
+                wikidata_enrichment=enrichment,
+                wikidata_last_synced_at=datetime.now(tz=timezone.utc),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Wikidata link changed during refresh; retry",
+            )
+        await db.refresh(record)
         return enrichment
 
     @staticmethod

@@ -11,10 +11,12 @@ from app.database import get_db
 from app.deps import get_current_user, require_role
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
+from app.schemas.links import LinkedAuthority, LinkedDocument, LinkedLocation
 from app.services.authority_service import AuthorityService
 from app.services.document_service import DocumentService
 from app.services.event_service import EventService
 from app.services.location_service import LocationService
+from app.services.permission_service import PermissionService
 
 router = APIRouter()
 
@@ -81,6 +83,10 @@ class EventDocumentLinkOut(BaseModel):
         from_attributes = True
 
 
+class EventDocumentLinkDetail(EventDocumentLinkOut):
+    document: LinkedDocument
+
+
 class EventAuthorityLinkCreate(BaseModel):
     authority_id: int
     role_id: int
@@ -98,6 +104,10 @@ class EventAuthorityLinkOut(BaseModel):
         from_attributes = True
 
 
+class EventAuthorityLinkDetail(EventAuthorityLinkOut):
+    authority: LinkedAuthority
+
+
 class EventLocationLinkCreate(BaseModel):
     location_id: int
     link_type: str = "primary"
@@ -113,6 +123,10 @@ class EventLocationLinkOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class EventLocationLinkDetail(EventLocationLinkOut):
+    location: LinkedLocation
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +209,7 @@ async def delete_event(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{event_id}/documents", response_model=list[EventDocumentLinkOut])
+@router.get("/{event_id}/documents", response_model=list[EventDocumentLinkDetail])
 async def list_event_documents(
     event_id: int,
     db: AsyncSession = Depends(get_db),
@@ -204,7 +218,9 @@ async def list_event_documents(
     """List documents linked to this event."""
 
     await EventService.get(db, event_id=event_id)
-    return await EventService.get_document_links(db, event_id=event_id)
+    return await EventService.get_document_links(
+        db, event_id=event_id, viewer=current_user
+    )
 
 
 @router.post(
@@ -223,7 +239,10 @@ async def create_event_document_link(
     """Link a document to an event."""
 
     await EventService.get(db, event_id=event_id)
-    await DocumentService.get_document(db, document_id=body.document_id)
+    doc = await DocumentService.get_document(db, document_id=body.document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_edit"
+    )
     return await EventService.add_document_link(
         db,
         event_id=event_id,
@@ -247,6 +266,11 @@ async def delete_event_document_link(
 ) -> None:
     """Remove a document link from an event."""
 
+    link = await EventService.get_document_link(db, link_id=link_id, event_id=event_id)
+    doc = await DocumentService.get_document(db, document_id=link.document_id)
+    await PermissionService.require_permission(
+        db, user=current_user, node_id=doc.arrangement_node_id, action="can_edit"
+    )
     await EventService.delete_document_link(
         db, link_id=link_id, event_id=event_id, acting_user_id=current_user.id
     )
@@ -257,7 +281,7 @@ async def delete_event_document_link(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{event_id}/authorities", response_model=list[EventAuthorityLinkOut])
+@router.get("/{event_id}/authorities", response_model=list[EventAuthorityLinkDetail])
 async def list_event_authorities(
     event_id: int,
     db: AsyncSession = Depends(get_db),
@@ -319,7 +343,7 @@ async def delete_event_authority_link(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{event_id}/locations", response_model=list[EventLocationLinkOut])
+@router.get("/{event_id}/locations", response_model=list[EventLocationLinkDetail])
 async def list_event_locations(
     event_id: int,
     db: AsyncSession = Depends(get_db),

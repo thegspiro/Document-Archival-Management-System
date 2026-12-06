@@ -27,7 +27,9 @@ export default function PersonDetailPage() {
 
   const eventsQuery = useQuery({
     queryKey: ['authority', recordId, 'events'],
-    queryFn: () => apiClient.get(`/authority/${recordId}/events`).then((r) => r.data),
+    queryFn: () => apiClient
+        .get<Array<{ event: { id: number; title: string; date_display?: string } }>>(`/authority/${recordId}/events`)
+        .then((r) => r.data.map((link) => link.event)),
     enabled: !Number.isNaN(recordId),
   });
 
