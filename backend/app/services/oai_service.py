@@ -18,6 +18,7 @@ from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.export.dublin_core import document_to_dc_dict
+from app.export.xml_utils import serialize_xml
 from app.models.arrangement import ArrangementNode
 from app.models.deaccession_log import DeaccessionLog
 from app.models.document import Document
@@ -165,7 +166,7 @@ def _build_error_response(code: str, message: str, verb: str = "") -> bytes:
     error_el.set("code", code)
     error_el.text = message
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)
 
 
 def _add_dc_metadata(parent: etree._Element, doc: Document,
@@ -309,7 +310,7 @@ async def _handle_identify(db: AsyncSession) -> bytes:
     admin_email_el = etree.SubElement(identify_el, f"{{{OAI_NS}}}adminEmail")
     admin_email_el.text = "admin@example.org"
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)
 
 
 async def _handle_list_metadata_formats(identifier: str | None) -> bytes:
@@ -326,7 +327,7 @@ async def _handle_list_metadata_formats(identifier: str | None) -> bytes:
     ns_el = etree.SubElement(fmt, f"{{{OAI_NS}}}metadataNamespace")
     ns_el.text = OAI_DC_NS
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)
 
 
 async def _handle_list_sets(db: AsyncSession) -> bytes:
@@ -353,7 +354,7 @@ async def _handle_list_sets(db: AsyncSession) -> bytes:
             dc_desc = etree.SubElement(dc_root, f"{{{DC_NS}}}description")
             dc_desc.text = node.description
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)
 
 
 async def _handle_get_record(
@@ -452,7 +453,7 @@ async def _handle_get_record(
     if not is_deleted:
         _add_dc_metadata(record_el, doc, institution_name, settings.BASE_URL)
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)
 
 
 async def _handle_list_records(
@@ -640,4 +641,4 @@ async def _handle_list_records(
         # Empty resumption token signals end of list
         token_el = etree.SubElement(list_el, f"{{{OAI_NS}}}resumptionToken")
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)

@@ -2,6 +2,7 @@
 
 from lxml import etree
 
+from app.export.xml_utils import serialize_xml
 from app.models.arrangement import ArrangementNode
 
 EAD3_NS = "http://ead3.archivists.org/schema/"
@@ -61,7 +62,7 @@ def node_to_ead3(
         for child in children:
             _add_component(dsc, child)
 
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+    return serialize_xml(root)
 
 
 def _add_component(parent: etree._Element, node: ArrangementNode) -> None:

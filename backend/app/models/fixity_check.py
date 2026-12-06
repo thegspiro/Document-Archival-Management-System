@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, String
+from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IDMixin
@@ -17,7 +17,7 @@ class FixityCheck(Base, IDMixin):
         BigInteger, ForeignKey("document_files.id"), nullable=False
     )
     checked_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default="CURRENT_TIMESTAMP", nullable=False
+        DateTime, server_default=func.now(), nullable=False
     )
     stored_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     computed_hash: Mapped[str] = mapped_column(String(64), nullable=False)

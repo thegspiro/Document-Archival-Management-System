@@ -23,7 +23,7 @@ export function computeCompleteness(
 
   for (const standard of levels) {
     const allSatisfied = standard.required_fields.every((field) => {
-      const value = (doc as Record<string, unknown>)[field];
+      const value = (doc as unknown as Record<string, unknown>)[field];
       if (value === null || value === undefined) return false;
       if (typeof value === 'string' && !value.trim()) return false;
       return true;
@@ -49,7 +49,7 @@ export function getMissingFields(
   if (!standard) return [];
 
   return standard.required_fields.filter((field) => {
-    const value = (doc as Record<string, unknown>)[field];
+    const value = (doc as unknown as Record<string, unknown>)[field];
     return value === null || value === undefined || (typeof value === 'string' && !value.trim());
   });
 }

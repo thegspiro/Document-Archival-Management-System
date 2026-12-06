@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.models.audit_log import AuditLog
+from app.models.vocabulary import VocabularyDomain, VocabularyTerm
 from app.services.vocabulary_service import VocabularyService
 
 
@@ -56,7 +58,8 @@ class TestCreateDomain:
         domain = await VocabularyService.create_domain(
             db, name="document_type", description="Types of documents"
         )
-        db.add.assert_called_once()
+        added = [c.args[0] for c in db.add.call_args_list]
+        assert [type(o) for o in added] == [VocabularyDomain, AuditLog]
         db.flush.assert_called()
 
     @pytest.mark.asyncio
@@ -140,7 +143,8 @@ class TestCreateTerm:
         term = await VocabularyService.create_term(
             db, domain_id=1, term="photograph", definition="A photographic image"
         )
-        db.add.assert_called_once()
+        added = [c.args[0] for c in db.add.call_args_list]
+        assert [type(o) for o in added] == [VocabularyTerm, AuditLog]
         db.flush.assert_called()
 
     @pytest.mark.asyncio

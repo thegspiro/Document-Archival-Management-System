@@ -48,7 +48,7 @@ class AuthService:
         """Build a signed JWT access token and return (token, expiry)."""
         expires = datetime.now(tz=timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
         payload = {
-            "sub": user_id,
+            "sub": str(user_id),
             "exp": expires,
             "type": "access",
         }

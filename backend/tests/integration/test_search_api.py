@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.document import Document
 from app.models.document_term import DocumentTerm
+from app.models.document_version_group import DocumentVersionGroup
 from app.models.user import Role, User, UserRole
 from app.models.vocabulary import VocabularyDomain, VocabularyTerm
 from app.services.auth_service import ALGORITHM, AuthService
@@ -27,7 +28,7 @@ from app.services.auth_service import ALGORITHM, AuthService
 
 def _make_access_token(user_id: int) -> str:
     payload = {
-        "sub": user_id,
+        "sub": str(user_id),
         "exp": datetime.now(tz=timezone.utc) + timedelta(minutes=15),
         "type": "access",
     }
@@ -98,10 +99,18 @@ async def search_documents(db_session: AsyncSession) -> list[Document]:
 @pytest_asyncio.fixture
 async def versioned_documents(db_session: AsyncSession) -> list[Document]:
     """Create versioned documents to test canonical filtering."""
+    group = DocumentVersionGroup(
+        base_accession_number="2026-0010",
+        canonical_document_id=0,
+        title="VFD Bylaws",
+    )
+    db_session.add(group)
+    await db_session.flush()
+
     canonical = Document(
         title="VFD Bylaws",
         accession_number="2026-0010.1",
-        version_group_id=1,
+        version_group_id=group.id,
         version_number=1,
         is_canonical_version=True,
         inbox_status="processed",
@@ -109,7 +118,7 @@ async def versioned_documents(db_session: AsyncSession) -> list[Document]:
     non_canonical = Document(
         title="VFD Bylaws (1978 Revision)",
         accession_number="2026-0010.2",
-        version_group_id=1,
+        version_group_id=group.id,
         version_number=2,
         version_label="1978 Revision",
         is_canonical_version=False,
@@ -117,6 +126,8 @@ async def versioned_documents(db_session: AsyncSession) -> list[Document]:
     )
     db_session.add(canonical)
     db_session.add(non_canonical)
+    await db_session.flush()
+    group.canonical_document_id = canonical.id
     await db_session.flush()
     return [canonical, non_canonical]
 

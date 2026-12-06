@@ -214,7 +214,7 @@ export default function ArchivePage() {
   };
 
   const handleBulkAction = (action: string) => {
-    const actionPayload: Record<string, unknown> = { type: action };
+    const actionPayload: { type: string; [key: string]: unknown } = { type: action };
     if (action === 'set_public') actionPayload.is_public = true;
     bulkMutation.mutate(actionPayload);
   };
