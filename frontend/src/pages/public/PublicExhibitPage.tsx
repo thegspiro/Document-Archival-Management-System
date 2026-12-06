@@ -3,6 +3,7 @@
  * Supports exhibition summary and individual page views.
  * Embeds Schema.org ExhibitionEvent JSON-LD structured data.
  */
+import DOMPurify from 'dompurify';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import apiClient from '../../api/client';
@@ -18,7 +19,7 @@ function RenderBlock({ block }: { block: ExhibitionPageBlock }) {
     case 'html':
       return (
         <div className="prose dark:prose-invert max-w-none"
-          dangerouslySetInnerHTML={{ __html: (content.html as string) ?? '' }} />
+          dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize((content.html as string) ?? '', { USE_PROFILES: { html: true } }) }} />
       );
     case 'file_with_text':
       return (
@@ -27,7 +28,7 @@ function RenderBlock({ block }: { block: ExhibitionPageBlock }) {
             <p className="text-sm text-gray-500 dark:text-gray-400">Document #{content.document_id as number}</p>
           </div>
           <div className="w-1/2 prose dark:prose-invert max-w-none"
-            dangerouslySetInnerHTML={{ __html: (content.text_html as string) ?? '' }} />
+            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize((content.text_html as string) ?? '', { USE_PROFILES: { html: true } }) }} />
         </div>
       );
     case 'gallery':

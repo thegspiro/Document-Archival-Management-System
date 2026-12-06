@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
+import bleach
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,9 +12,57 @@ from app.models.exhibition import (
     Exhibition,
     ExhibitionPage,
     ExhibitionPageBlock,
-    ExhibitionTag,
 )
 from app.services.audit_service import AuditService
+
+HTML_CONTENT_KEYS = ("html", "text_html")
+ALLOWED_TAGS = frozenset(bleach.sanitizer.ALLOWED_TAGS) | {
+    "p",
+    "br",
+    "hr",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "span",
+    "div",
+    "u",
+    "s",
+    "sub",
+    "sup",
+    "figure",
+    "figcaption",
+    "img",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+}
+ALLOWED_ATTRIBUTES = {
+    "a": ["href", "title", "target", "rel"],
+    "img": ["src", "alt", "title", "width", "height"],
+    "*": ["class"],
+}
+
+
+def sanitize_block_content(content: Any) -> Any:
+    """Run HTML-bearing block fields through bleach before storage (CLAUDE.md §12.3)."""
+    if not isinstance(content, dict):
+        return content
+    clean = dict(content)
+    for key in HTML_CONTENT_KEYS:
+        if isinstance(clean.get(key), str):
+            clean[key] = bleach.clean(
+                clean[key],
+                tags=ALLOWED_TAGS,
+                attributes=ALLOWED_ATTRIBUTES,
+                protocols={"http", "https", "mailto"},
+                strip=True,
+            )
+    return clean
 
 
 class ExhibitionService:
@@ -51,9 +100,7 @@ class ExhibitionService:
     @staticmethod
     async def get_exhibition(db: AsyncSession, *, exhibition_id: int) -> Exhibition:
         """Return an exhibition by ID, or raise 404."""
-        result = await db.execute(
-            select(Exhibition).where(Exhibition.id == exhibition_id)
-        )
+        result = await db.execute(select(Exhibition).where(Exhibition.id == exhibition_id))
         exhibition = result.scalar_one_or_none()
         if exhibition is None:
             raise HTTPException(
@@ -261,6 +308,16 @@ class ExhibitionService:
     ) -> None:
         """Delete an exhibition page and all its blocks."""
         page = await ExhibitionService.get_page(db, exhibition_id=exhibition_id, page_id=page_id)
+        child = (
+            await db.execute(
+                select(ExhibitionPage.id).where(ExhibitionPage.parent_page_id == page.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        if child is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Page has child pages; delete or move them first",
+            )
 
         await AuditService.log(
             db,
@@ -293,6 +350,8 @@ class ExhibitionService:
         await ExhibitionService.get_page(db, exhibition_id=exhibition_id, page_id=page_id)
 
         data["page_id"] = page_id
+        if "content" in data:
+            data["content"] = sanitize_block_content(data["content"])
         block = ExhibitionPageBlock(**data)
         db.add(block)
         await db.flush()
@@ -342,6 +401,8 @@ class ExhibitionService:
             if key in protected:
                 continue
             if hasattr(block, key):
+                if key == "content":
+                    value = sanitize_block_content(value)
                 setattr(block, key, value)
                 changes[key] = str(value)[:200]  # Truncate large JSON in audit detail
 
