@@ -3,7 +3,14 @@
 from datetime import date
 from typing import Any
 
-from sqlalchemy import Select, and_, func, literal_column, or_, select, text, union_all
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    func,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
@@ -44,6 +51,8 @@ class SearchService:
         page: int = 1,
         per_page: int = 25,
         viewer: User | None = None,
+        extra_filter: ColumnElement[bool] | None = None,
+        ocr_file_filter: ColumnElement[bool] | None = None,
     ) -> dict[str, Any]:
         """Execute a search query and return paginated results.
 
@@ -82,6 +91,8 @@ class SearchService:
                     ).bindparams(q_ocr=q)
                 )
             )
+            if ocr_file_filter is not None:
+                ocr_subq = ocr_subq.where(ocr_file_filter)
             query = query.where(
                 or_(
                     ft_expr.bindparams(q=q),
@@ -116,6 +127,8 @@ class SearchService:
 
         if is_public is not None:
             query = query.where(Document.is_public == is_public)
+        if extra_filter is not None:
+            query = query.where(extra_filter)
 
         if language is not None:
             query = query.where(Document.language_of_material.ilike(f"%{language}%"))
