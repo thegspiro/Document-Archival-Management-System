@@ -106,6 +106,7 @@ class DocumentService:
             detail={"title": doc.title, "accession_number": doc.accession_number},
             ip_address=ip_address,
         )
+        await db.refresh(doc)
         return doc
 
     # ------------------------------------------------------------------
@@ -245,6 +246,7 @@ class DocumentService:
             detail=changes,
             ip_address=ip_address,
         )
+        await db.refresh(doc)
         return doc
 
     # ------------------------------------------------------------------

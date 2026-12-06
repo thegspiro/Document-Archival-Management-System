@@ -30,6 +30,7 @@ from app.schemas.common import (
     MessageResponse,
     PaginatedResponse,
 )
+from app.schemas.document import DocumentResponse
 from app.services.document_service import DocumentService
 from app.services.permission_service import PermissionService
 
@@ -298,7 +299,7 @@ async def list_documents(
     )
 
 
-@router.post("", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def create_document(
     body: DocumentCreate,
     db: AsyncSession = Depends(get_db),
@@ -315,7 +316,7 @@ async def create_document(
     )
 
 
-@router.get("/{document_id}", response_model=DocumentOut)
+@router.get("/{document_id}", response_model=DocumentResponse)
 async def get_document(
     document_id: int,
     db: AsyncSession = Depends(get_db),
@@ -329,7 +330,7 @@ async def get_document(
     return doc
 
 
-@router.patch("/{document_id}", response_model=DocumentOut)
+@router.patch("/{document_id}", response_model=DocumentResponse)
 async def update_document(
     document_id: int,
     body: DocumentUpdate,
