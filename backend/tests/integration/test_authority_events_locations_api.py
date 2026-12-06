@@ -3,12 +3,19 @@
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.arrangement import ArrangementNode
 from app.models.authority_record import AuthorityRecord
+from app.models.collection_permission import CollectionPermission
 from app.models.document import Document
 from app.models.document_authority_link import DocumentAuthorityLink
+from app.models.document_location_link import DocumentLocationLink
+from app.models.event import Event
+from app.models.event_authority_link import EventAuthorityLink
+from app.models.event_document_link import EventDocumentLink
+from app.models.location import Location
 from app.services.authority_service import AuthorityService
 from tests.integration.conftest import auth_cookies
 
@@ -385,3 +392,168 @@ class TestLocations:
             cookies=auth_cookies(staff["viewer"]),
         )
         assert resp.status_code == 403
+
+
+class TestReviewFixes:
+    @pytest_asyncio.fixture
+    async def docs(self, db_session: AsyncSession, staff) -> dict:
+        node = ArrangementNode(level_type="fonds", title="Restricted")
+        db_session.add(node)
+        await db_session.flush()
+        db_session.add_all(
+            [
+                CollectionPermission(arrangement_node_id=node.id, user_id=staff["viewer"].id),
+                CollectionPermission(
+                    arrangement_node_id=node.id, user_id=staff["contributor"].id, can_view=True
+                ),
+            ]
+        )
+        open_doc = Document(title="Open", accession_number="2026-0500")
+        closed_doc = Document(
+            title="Closed", accession_number="2026-0501", arrangement_node_id=node.id
+        )
+        db_session.add_all([open_doc, closed_doc])
+        await db_session.flush()
+        return {"open": open_doc, "closed": closed_doc}
+
+    async def test_link_lists_hide_restricted_documents(
+        self, client: AsyncClient, staff, person, docs, db_session: AsyncSession, vocab_term
+    ) -> None:
+        etype = await vocab_term("event_type", "meeting")
+        role = await vocab_term("authority_role", "subject")
+        event = Event(title="Meeting", event_type_id=etype.id)
+        loc = Location(authorized_name="Mill Town")
+        db_session.add_all([event, loc])
+        await db_session.flush()
+        for d in docs.values():
+            db_session.add_all(
+                [
+                    EventDocumentLink(event_id=event.id, document_id=d.id),
+                    DocumentLocationLink(document_id=d.id, location_id=loc.id),
+                    DocumentAuthorityLink(
+                        document_id=d.id, authority_id=person.id, role_id=role.id
+                    ),
+                ]
+            )
+        db_session.add(
+            EventAuthorityLink(event_id=event.id, authority_id=person.id, role_id=role.id)
+        )
+        await db_session.flush()
+
+        viewer = auth_cookies(staff["viewer"])
+        open_id = docs["open"].id
+        resp = await client.get(f"/api/v1/events/{event.id}/documents", cookies=viewer)
+        assert [(i["document_id"], i["document"]["title"]) for i in resp.json()] == [
+            (open_id, "Open")
+        ]
+        resp = await client.get(f"/api/v1/locations/{loc.id}/documents", cookies=viewer)
+        body = resp.json()
+        assert body["total"] == 1
+        assert body["items"][0]["document"]["id"] == open_id
+        resp = await client.get(f"/api/v1/authority/{person.id}/document-links", cookies=viewer)
+        assert [i["document"]["id"] for i in resp.json()["items"]] == [open_id]
+
+        resp = await client.get(f"/api/v1/authority/{person.id}/events", cookies=viewer)
+        assert resp.json()[0]["event"]["title"] == "Meeting"
+        resp = await client.get(f"/api/v1/events/{event.id}/authorities", cookies=viewer)
+        assert resp.json()[0]["authority"]["id"] == person.id
+
+    async def test_event_document_links_require_edit_permission(
+        self, client: AsyncClient, staff, docs, db_session: AsyncSession, vocab_term
+    ) -> None:
+        etype = await vocab_term("event_type", "meeting")
+        event = Event(title="Meeting", event_type_id=etype.id)
+        db_session.add(event)
+        await db_session.flush()
+        link = EventDocumentLink(event_id=event.id, document_id=docs["closed"].id)
+        db_session.add(link)
+        await db_session.flush()
+
+        contributor = auth_cookies(staff["contributor"])
+        resp = await client.post(
+            f"/api/v1/events/{event.id}/documents",
+            json={"document_id": docs["closed"].id, "link_type": "produced_by"},
+            cookies=contributor,
+        )
+        assert resp.status_code == 403
+        resp = await client.delete(
+            f"/api/v1/events/{event.id}/documents/{link.id}", cookies=contributor
+        )
+        assert resp.status_code == 403
+        resp = await client.post(
+            f"/api/v1/events/{event.id}/documents",
+            json={"document_id": docs["open"].id},
+            cookies=contributor,
+        )
+        assert resp.status_code == 201, resp.text
+
+    async def test_date_updates_are_audited(self, client: AsyncClient, staff, vocab_term) -> None:
+        cookies = auth_cookies(staff["archivist"])
+        etype = await vocab_term("event_type", "strike")
+        event_id = (
+            await client.post(
+                "/api/v1/events",
+                json={"title": "Strike", "event_type_id": etype.id},
+                cookies=cookies,
+            )
+        ).json()["id"]
+        resp = await client.patch(
+            f"/api/v1/events/{event_id}", json={"date_start": "1900-05-01"}, cookies=cookies
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["date_start"] == "1900-05-01"
+        loc_id = (
+            await client.post(
+                "/api/v1/locations", json={"authorized_name": "Mill"}, cookies=cookies
+            )
+        ).json()["id"]
+        resp = await client.patch(
+            f"/api/v1/locations/{loc_id}", json={"date_established": "1850-01-01"}, cookies=cookies
+        )
+        assert resp.status_code == 200, resp.text
+
+    async def test_wikidata_qid_validation_and_failures(
+        self, client: AsyncClient, staff, person, db_session: AsyncSession, monkeypatch
+    ) -> None:
+        cookies = auth_cookies(staff["archivist"])
+        resp = await client.post(
+            f"/api/v1/authority/{person.id}/wikidata/link",
+            json={"qid": "Q42?action=x"},
+            cookies=cookies,
+        )
+        assert resp.status_code == 422
+
+        calls: list[str] = []
+
+        async def failing(qid: str) -> dict:
+            calls.append(qid)
+            return {"qid": qid, "error": "Failed to fetch data from Wikidata"}
+
+        monkeypatch.setattr(AuthorityService, "_fetch_wikidata_enrichment", staticmethod(failing))
+        resp = await client.post(
+            f"/api/v1/authority/{person.id}/wikidata/link", json={"qid": "Q42"}, cookies=cookies
+        )
+        assert resp.status_code == 200
+        for _ in range(2):
+            resp = await client.get(f"/api/v1/authority/{person.id}/wikidata", cookies=cookies)
+            assert "error" in resp.json()
+        assert len(calls) == 3
+        await db_session.refresh(person)
+        assert person.wikidata_enrichment is None
+
+        async def relinking(qid: str) -> dict:
+            await db_session.execute(
+                update(AuthorityRecord)
+                .where(AuthorityRecord.id == person.id)
+                .values(wikidata_qid="Q7")
+            )
+            return {"qid": qid, "label": "stale"}
+
+        monkeypatch.setattr(AuthorityService, "_fetch_wikidata_enrichment", staticmethod(relinking))
+        resp = await client.get(
+            f"/api/v1/authority/{person.id}/wikidata", params={"refresh": True}, cookies=cookies
+        )
+        assert resp.status_code == 409
+        await db_session.refresh(person)
+        assert person.wikidata_qid == "Q7"
+        assert person.wikidata_enrichment is None
