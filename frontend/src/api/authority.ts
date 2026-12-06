@@ -1,6 +1,7 @@
 /** Authority record API calls. */
 import apiClient from './client';
-import type { AuthorityRecord, PaginatedResponse } from '../types/api';
+import { fetchAllPages } from './pagination';
+import type { AuthorityRecord, Document, PaginatedResponse } from '../types/api';
 
 export const authorityApi = {
   list: (params?: Record<string, string | number>) =>
@@ -18,8 +19,7 @@ export const authorityApi = {
   delete: (id: number) =>
     apiClient.delete(`/authority/${id}`),
 
-  getDocuments: (id: number) =>
-    apiClient.get(`/authority/${id}/documents`).then((r) => r.data),
+  getDocuments: (id: number) => fetchAllPages<Document>(`/authority/${id}/documents`),
 
   linkWikidata: (id: number, qid: string) =>
     apiClient.post(`/authority/${id}/wikidata/link`, { qid }).then((r) => r.data),

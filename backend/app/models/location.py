@@ -3,7 +3,7 @@
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, String, Text
+from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IDMixin, TimestampMixin
@@ -17,8 +17,8 @@ class Location(Base, IDMixin, TimestampMixin):
     location_type_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("vocabulary_terms.id"), nullable=True
     )
-    geo_latitude: Mapped[Decimal | None] = mapped_column(nullable=True)
-    geo_longitude: Mapped[Decimal | None] = mapped_column(nullable=True)
+    geo_latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    geo_longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     date_established: Mapped[date | None] = mapped_column(Date, nullable=True)

@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit_log import AuditLog
@@ -45,6 +46,8 @@ class AuditService:
         ip_address:
             Client IP address from the request.
         """
+        if detail is not None:
+            detail = jsonable_encoder(detail)
         entry = AuditLog(
             user_id=user_id,
             action=action,

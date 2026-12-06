@@ -5,12 +5,16 @@ from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from app.models.document import Document
 from app.models.event import Event
 from app.models.event_authority_link import EventAuthorityLink
 from app.models.event_document_link import EventDocumentLink
 from app.models.event_location_link import EventLocationLink
+from app.models.user import User
 from app.services.audit_service import AuditService
+from app.services.permission_service import PermissionService
 
 
 class EventService:
@@ -65,18 +69,23 @@ class EventService:
         page: int = 1,
         per_page: int = 25,
         q: str | None = None,
+        event_type_id: int | None = None,
     ) -> dict:
         """Return a paginated, optionally filtered list of events."""
         query = select(Event)
         if q:
             query = query.where(Event.title.ilike(f"%{q}%"))
+        if event_type_id is not None:
+            query = query.where(Event.event_type_id == event_type_id)
 
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar_one()
 
         offset = (page - 1) * per_page
         result = await db.execute(
-            query.order_by(Event.date_start.desc().nullslast(), Event.id.desc())
+            query.order_by(
+                Event.date_start.is_(None), Event.date_start.desc(), Event.id.desc()
+            )
             .offset(offset)
             .limit(per_page)
         )
@@ -180,25 +189,59 @@ class EventService:
 
     @staticmethod
     async def get_document_links(
-        db: AsyncSession, *, event_id: int
+        db: AsyncSession, *, event_id: int, viewer: User | None = None
     ) -> list[EventDocumentLink]:
-        """Return all document links for an event."""
-        result = await db.execute(
-            select(EventDocumentLink).where(EventDocumentLink.event_id == event_id)
+        """Return the event's links to documents ``viewer`` may see."""
+        query = (
+            select(EventDocumentLink)
+            .join(Document, Document.id == EventDocumentLink.document_id)
+            .options(selectinload(EventDocumentLink.document))
+            .where(EventDocumentLink.event_id == event_id)
+            .order_by(EventDocumentLink.id)
         )
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
+        result = await db.execute(query)
         return list(result.scalars().all())
+
+    @staticmethod
+    async def get_document_link(
+        db: AsyncSession, *, link_id: int, event_id: int
+    ) -> EventDocumentLink:
+        """Return a document link belonging to ``event_id`` or raise 404."""
+        link = (
+            await db.execute(
+                select(EventDocumentLink).where(
+                    EventDocumentLink.id == link_id, EventDocumentLink.event_id == event_id
+                )
+            )
+        ).scalar_one_or_none()
+        if link is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Event-document link not found",
+            )
+        return link
 
     @staticmethod
     async def delete_document_link(
         db: AsyncSession,
         *,
         link_id: int,
+        event_id: int | None = None,
         acting_user_id: int | None = None,
         ip_address: str | None = None,
     ) -> None:
         """Remove a document link from an event."""
         result = await db.execute(
-            select(EventDocumentLink).where(EventDocumentLink.id == link_id)
+            select(EventDocumentLink).where(
+                EventDocumentLink.id == link_id,
+                *([EventDocumentLink.event_id == event_id] if event_id is not None else []),
+            )
         )
         link = result.scalar_one_or_none()
         if link is None:
@@ -262,7 +305,10 @@ class EventService:
     ) -> list[EventAuthorityLink]:
         """Return all authority links for an event."""
         result = await db.execute(
-            select(EventAuthorityLink).where(EventAuthorityLink.event_id == event_id)
+            select(EventAuthorityLink)
+            .options(selectinload(EventAuthorityLink.authority))
+            .where(EventAuthorityLink.event_id == event_id)
+            .order_by(EventAuthorityLink.id)
         )
         return list(result.scalars().all())
 
@@ -271,12 +317,16 @@ class EventService:
         db: AsyncSession,
         *,
         link_id: int,
+        event_id: int | None = None,
         acting_user_id: int | None = None,
         ip_address: str | None = None,
     ) -> None:
         """Remove an authority link from an event."""
         result = await db.execute(
-            select(EventAuthorityLink).where(EventAuthorityLink.id == link_id)
+            select(EventAuthorityLink).where(
+                EventAuthorityLink.id == link_id,
+                *([EventAuthorityLink.event_id == event_id] if event_id is not None else []),
+            )
         )
         link = result.scalar_one_or_none()
         if link is None:
@@ -340,7 +390,10 @@ class EventService:
     ) -> list[EventLocationLink]:
         """Return all location links for an event."""
         result = await db.execute(
-            select(EventLocationLink).where(EventLocationLink.event_id == event_id)
+            select(EventLocationLink)
+            .options(selectinload(EventLocationLink.location))
+            .where(EventLocationLink.event_id == event_id)
+            .order_by(EventLocationLink.id)
         )
         return list(result.scalars().all())
 
@@ -349,12 +402,16 @@ class EventService:
         db: AsyncSession,
         *,
         link_id: int,
+        event_id: int | None = None,
         acting_user_id: int | None = None,
         ip_address: str | None = None,
     ) -> None:
         """Remove a location link from an event."""
         result = await db.execute(
-            select(EventLocationLink).where(EventLocationLink.id == link_id)
+            select(EventLocationLink).where(
+                EventLocationLink.id == link_id,
+                *([EventLocationLink.event_id == event_id] if event_id is not None else []),
+            )
         )
         link = result.scalar_one_or_none()
         if link is None:

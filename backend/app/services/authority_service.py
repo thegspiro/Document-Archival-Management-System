@@ -5,14 +5,18 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.authority_record import AuthorityRecord
 from app.models.authority_relationship import AuthorityRelationship
 from app.models.document import Document
 from app.models.document_authority_link import DocumentAuthorityLink
+from app.models.event_authority_link import EventAuthorityLink
+from app.models.user import User
 from app.services.audit_service import AuditService
+from app.services.permission_service import PermissionService
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 WIKIDATA_ENTITY_URL = "https://www.wikidata.org/wiki/Special:EntityData/{qid}.json"
@@ -159,9 +163,16 @@ class AuthorityService:
         record_id: int,
         page: int = 1,
         per_page: int = 25,
+        viewer: User | None = None,
     ) -> dict:
         """Return documents where this authority is the ISAD(G) creator."""
         query = select(Document).where(Document.creator_id == record_id)
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar_one()
 
@@ -178,16 +189,30 @@ class AuthorityService:
         record_id: int,
         page: int = 1,
         per_page: int = 25,
+        viewer: User | None = None,
     ) -> dict:
-        """Return all document links (any role) for this authority record."""
-        query = select(DocumentAuthorityLink).where(
-            DocumentAuthorityLink.authority_id == record_id
+        """Return document links (any role) for documents ``viewer`` may see."""
+        query = (
+            select(DocumentAuthorityLink)
+            .join(Document, Document.id == DocumentAuthorityLink.document_id)
+            .where(DocumentAuthorityLink.authority_id == record_id)
         )
+        if viewer is not None:
+            visibility = await PermissionService.view_filter(
+                db, user=viewer, node_column=Document.arrangement_node_id
+            )
+            if visibility is not None:
+                query = query.where(visibility)
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar_one()
 
         offset = (page - 1) * per_page
-        result = await db.execute(query.order_by(DocumentAuthorityLink.id).offset(offset).limit(per_page))
+        result = await db.execute(
+            query.options(selectinload(DocumentAuthorityLink.document))
+            .order_by(DocumentAuthorityLink.id)
+            .offset(offset)
+            .limit(per_page)
+        )
         items = list(result.scalars().all())
         pages = (total + per_page - 1) // per_page if per_page else 0
         return {"items": items, "total": total, "page": page, "per_page": per_page, "pages": pages}
@@ -253,13 +278,18 @@ class AuthorityService:
         db: AsyncSession,
         *,
         relationship_id: int,
+        record_id: int | None = None,
         acting_user_id: int | None = None,
         ip_address: str | None = None,
     ) -> None:
-        """Delete an authority relationship."""
-        result = await db.execute(
-            select(AuthorityRelationship).where(AuthorityRelationship.id == relationship_id)
-        )
+        """Delete an authority relationship (optionally scoped to ``record_id``)."""
+        query = select(AuthorityRelationship).where(AuthorityRelationship.id == relationship_id)
+        if record_id is not None:
+            query = query.where(
+                (AuthorityRelationship.source_authority_id == record_id)
+                | (AuthorityRelationship.target_authority_id == record_id)
+            )
+        result = await db.execute(query)
         rel = result.scalar_one_or_none()
         if rel is None:
             raise HTTPException(
@@ -282,6 +312,17 @@ class AuthorityService:
         await db.delete(rel)
         await db.flush()
 
+    @staticmethod
+    async def get_events(db: AsyncSession, *, record_id: int) -> list[EventAuthorityLink]:
+        """Return event links for this authority record."""
+        result = await db.execute(
+            select(EventAuthorityLink)
+            .options(selectinload(EventAuthorityLink.event))
+            .where(EventAuthorityLink.authority_id == record_id)
+            .order_by(EventAuthorityLink.id)
+        )
+        return list(result.scalars().all())
+
     # ------------------------------------------------------------------
     # Wikidata integration
     # ------------------------------------------------------------------
@@ -303,8 +344,13 @@ class AuthorityService:
         record.wikidata_qid = qid
 
         enrichment = await AuthorityService._fetch_wikidata_enrichment(qid)
-        record.wikidata_enrichment = enrichment
-        record.wikidata_last_synced_at = datetime.now(tz=timezone.utc)
+        if "error" in enrichment:
+            # Keep the link but leave the cache empty so the next read retries.
+            record.wikidata_enrichment = None
+            record.wikidata_last_synced_at = None
+        else:
+            record.wikidata_enrichment = enrichment
+            record.wikidata_last_synced_at = datetime.now(tz=timezone.utc)
         await db.flush()
 
         await AuditService.log(
@@ -360,10 +406,29 @@ class AuthorityService:
                 detail="Authority record is not linked to Wikidata",
             )
 
-        enrichment = await AuthorityService._fetch_wikidata_enrichment(record.wikidata_qid)
-        record.wikidata_enrichment = enrichment
-        record.wikidata_last_synced_at = datetime.now(tz=timezone.utc)
-        await db.flush()
+        qid = record.wikidata_qid
+        enrichment = await AuthorityService._fetch_wikidata_enrichment(qid)
+        if "error" in enrichment:
+            # Do not cache failures; serve the error without touching the cache.
+            return enrichment
+
+        # Only store if the record is still linked to the QID that was fetched,
+        # so a relink during the HTTP call is never overwritten with stale data.
+        result = await db.execute(
+            update(AuthorityRecord)
+            .where(AuthorityRecord.id == record_id, AuthorityRecord.wikidata_qid == qid)
+            .values(
+                wikidata_enrichment=enrichment,
+                wikidata_last_synced_at=datetime.now(tz=timezone.utc),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Wikidata link changed during refresh; retry",
+            )
+        await db.refresh(record)
         return enrichment
 
     @staticmethod

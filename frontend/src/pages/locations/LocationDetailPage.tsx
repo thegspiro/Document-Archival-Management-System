@@ -4,7 +4,7 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { locationsApi } from '../../api/locations';
-import apiClient from '../../api/client';
+import { fetchAllPages } from '../../api/pagination';
 import Spinner from '../../components/ui/Spinner';
 import type { Location } from '../../types/api';
 
@@ -20,13 +20,17 @@ export default function LocationDetailPage() {
 
   const docsQuery = useQuery({
     queryKey: ['locations', locationId, 'documents'],
-    queryFn: () => apiClient.get(`/locations/${locationId}/documents`).then((r) => r.data),
+    queryFn: () => fetchAllPages<{ document: { id: number; title: string; date_display?: string } }>(`/locations/${locationId}/documents`).then(
+        (links) => links.map((link) => link.document),
+      ),
     enabled: !Number.isNaN(locationId),
   });
 
   const eventsQuery = useQuery({
     queryKey: ['locations', locationId, 'events'],
-    queryFn: () => apiClient.get(`/locations/${locationId}/events`).then((r) => r.data),
+    queryFn: () => fetchAllPages<{ event: { id: number; title: string; date_display?: string } }>(`/locations/${locationId}/events`).then(
+        (links) => links.map((link) => link.event),
+      ),
     enabled: !Number.isNaN(locationId),
   });
 
