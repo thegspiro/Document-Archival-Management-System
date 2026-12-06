@@ -52,6 +52,7 @@ class SearchService:
         per_page: int = 25,
         viewer: User | None = None,
         extra_filter: ColumnElement[bool] | None = None,
+        ocr_file_filter: ColumnElement[bool] | None = None,
     ) -> dict[str, Any]:
         """Execute a search query and return paginated results.
 
@@ -90,6 +91,8 @@ class SearchService:
                     ).bindparams(q_ocr=q)
                 )
             )
+            if ocr_file_filter is not None:
+                ocr_subq = ocr_subq.where(ocr_file_filter)
             query = query.where(
                 or_(
                     ft_expr.bindparams(q=q),

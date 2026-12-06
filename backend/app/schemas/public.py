@@ -56,11 +56,6 @@ class PublicDocument(PublicDocumentSummary):
     ark_id: str | None = None
 
 
-class PublicDocumentDetail(BaseModel):
-    document: PublicDocument
-    content_advisory: str | None = None
-
-
 class PublicDocumentPage(BaseModel):
     id: int
     document_file_id: int
@@ -172,11 +167,6 @@ class PublicExhibitionPage(_Public):
     sort_order: int = 0
 
 
-class PublicExhibitionDetail(BaseModel):
-    exhibition: PublicExhibition
-    pages: list[PublicExhibitionPage]
-
-
 class PublicBlock(BaseModel):
     id: int
     block_type: str
@@ -186,7 +176,25 @@ class PublicBlock(BaseModel):
     documents: list[PublicDocumentSummary]
 
 
-class PublicExhibitionPageDetail(BaseModel):
+class PublicFile(_Public):
+    id: int
+    filename: str
+    mime_type: str | None = None
+    page_count: int = 1
+    sort_order: int = 0
+
+
+class PublicDocumentDetail(PublicDocument):
+    has_content_advisory: bool = False
+    content_advisory_note: str | None = None
+    creator: PublicAuthority | None = None
+    files: list[PublicFile] = []
+
+
+class PublicExhibitionDetail(PublicExhibition):
+    pages: list[PublicExhibitionPage]
+
+
+class PublicExhibitionPageDetail(PublicExhibitionPage):
     exhibition: PublicExhibition
-    page: PublicExhibitionPage
     blocks: list[PublicBlock]

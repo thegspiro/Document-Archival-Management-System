@@ -8,6 +8,7 @@ from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Response
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -29,6 +30,12 @@ from app.schemas.public import (
     PublicStaticPage,
 )
 from app.services.public_service import PublicService
+
+# Archived files of other types (HTML, SVG, scripts) are always downloaded, never
+# rendered on the application origin.
+INLINE_SAFE_MEDIA_TYPES = frozenset(
+    {"application/pdf", "image/jpeg", "image/png", "image/gif", "image/tiff", "image/webp"}
+)
 
 router = APIRouter()
 
@@ -57,9 +64,7 @@ async def get_public_exhibition(
     return await PublicService.get_exhibition_by_slug(db, slug)
 
 
-@router.get(
-    "/exhibitions/{slug}/pages/{page_slug}", response_model=PublicExhibitionPageDetail
-)
+@router.get("/exhibitions/{slug}/pages/{page_slug}", response_model=PublicExhibitionPageDetail)
 async def get_public_exhibition_page(
     slug: str,
     page_slug: str,
@@ -93,13 +98,14 @@ async def serve_public_file(
 ) -> Response:
     """Serve a public document file."""
 
-    content, media_type, filename = await PublicService.get_document_file(
-        db, document_id, file_id
-    )
-    return Response(
-        content=content,
-        media_type=media_type,
-        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    path, media_type, filename = await PublicService.get_document_file(db, document_id, file_id)
+    inline = media_type in INLINE_SAFE_MEDIA_TYPES
+    return FileResponse(
+        path,
+        media_type=media_type if inline else "application/octet-stream",
+        filename=filename,
+        content_disposition_type="inline" if inline else "attachment",
+        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"},
     )
 
 
@@ -134,9 +140,16 @@ async def public_search(
     """Search public documents with full-text query and faceted filters."""
 
     return await PublicService.search(
-        db, q=q, document_type=document_type, date_from=date_from,
-        date_to=date_to, creator_id=creator_id, language=language,
-        term_ids=term_ids, page=page, per_page=per_page,
+        db,
+        q=q,
+        document_type=document_type,
+        date_from=date_from,
+        date_to=date_to,
+        creator_id=creator_id,
+        language=language,
+        term_ids=term_ids,
+        page=page,
+        per_page=per_page,
     )
 
 
@@ -267,6 +280,9 @@ async def get_map_items(
     """Return geolocated public documents for map block rendering."""
 
     return await PublicService.get_map_items(
-        db, term_ids=term_ids, node_id=node_id,
-        date_from=date_from, date_to=date_to,
+        db,
+        term_ids=term_ids,
+        node_id=node_id,
+        date_from=date_from,
+        date_to=date_to,
     )

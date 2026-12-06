@@ -5,10 +5,11 @@ review data and staff-only fields are never returned.
 """
 
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.arrangement import ArrangementNode
@@ -18,14 +19,20 @@ from app.models.document_file import DocumentFile
 from app.models.document_location_link import DocumentLocationLink
 from app.models.document_page import DocumentPage
 from app.models.document_term import DocumentTerm
+from app.models.document_version_group import DocumentVersionGroup
 from app.models.event import Event
 from app.models.event_authority_link import EventAuthorityLink
 from app.models.event_document_link import EventDocumentLink
 from app.models.event_location_link import EventLocationLink
-from app.models.exhibition import Exhibition
+from app.models.exhibition import Exhibition, ExhibitionPage
 from app.models.location import Location
 from app.models.public_page import PublicPage
 from app.models.system_setting import SystemSetting
+from app.schemas.public import (
+    PublicDocument,
+    PublicExhibition,
+    PublicExhibitionPage,
+)
 from app.services.file_service import FileService
 from app.services.search_service import SearchService
 
@@ -37,12 +44,30 @@ MAP_ITEMS_LIMIT = 1000
 
 
 def public_document_filter() -> ColumnElement[bool]:
-    """SQL predicate for §12.6: public, not embargoed, and not tombstoned."""
+    """SQL predicate for §12.6 / §20.4: public, not embargoed, not tombstoned, and,
+    for versioned documents, the group's public version (canonical when unset)."""
+    public_version = (
+        select(
+            func.coalesce(
+                DocumentVersionGroup.public_document_id,
+                DocumentVersionGroup.canonical_document_id,
+            )
+        )
+        .where(DocumentVersionGroup.id == Document.version_group_id)
+        .correlate(Document)
+        .scalar_subquery()
+    )
     return and_(
         Document.is_public.is_(True),
+        or_(Document.version_group_id.is_(None), Document.id == public_version),
         or_(Document.embargo_end_date.is_(None), Document.embargo_end_date <= date.today()),
         Document.availability_status == "available",
     )
+
+
+def files_with_hidden_pages() -> Select:
+    """IDs of files with at least one non-public page; their originals stay private."""
+    return select(DocumentPage.document_file_id).where(DocumentPage.is_public.is_(False))
 
 
 def _not_found(what: str) -> HTTPException:
@@ -76,8 +101,7 @@ class PublicService:
         return {d.id: d for d in result.scalars().all()}
 
     @staticmethod
-    async def get_document(db: AsyncSession, document_id: int) -> dict[str, Any]:
-        """Return a public document plus its resolved content advisory."""
+    async def _visible_document(db: AsyncSession, document_id: int) -> Document:
         doc = (
             await db.execute(
                 select(Document).where(Document.id == document_id, public_document_filter())
@@ -85,7 +109,38 @@ class PublicService:
         ).scalar_one_or_none()
         if doc is None:
             raise _not_found("Document")
-        return {"document": doc, "content_advisory": await PublicService._advisory(db, doc)}
+        return doc
+
+    @staticmethod
+    async def get_document(db: AsyncSession, document_id: int) -> dict[str, Any]:
+        """Return a public document with its resolved advisory, public creator and
+        downloadable files (files whose pages are all public)."""
+        doc = await PublicService._visible_document(db, document_id)
+        advisory = await PublicService._advisory(db, doc)
+        creator = None
+        if doc.creator_id is not None:
+            creator = (
+                await db.execute(
+                    select(AuthorityRecord).where(
+                        AuthorityRecord.id == doc.creator_id, AuthorityRecord.is_public.is_(True)
+                    )
+                )
+            ).scalar_one_or_none()
+        files = await db.execute(
+            select(DocumentFile)
+            .where(
+                DocumentFile.document_id == doc.id,
+                DocumentFile.id.not_in(files_with_hidden_pages()),
+            )
+            .order_by(DocumentFile.sort_order, DocumentFile.id)
+        )
+        return {
+            **{name: getattr(doc, name) for name in PublicDocument.model_fields},
+            "has_content_advisory": advisory is not None,
+            "content_advisory_note": advisory,
+            "creator": creator,
+            "files": list(files.scalars().all()),
+        }
 
     @staticmethod
     async def _advisory(db: AsyncSession, doc: Document) -> str | None:
@@ -106,17 +161,20 @@ class PublicService:
     @staticmethod
     async def get_document_file(
         db: AsyncSession, document_id: int, file_id: int
-    ) -> tuple[bytes, str, str]:
-        await PublicService.get_document(db, document_id)
-        path, media_type, filename = await FileService.download_file(
-            db, document_id=document_id, file_id=file_id
+    ) -> tuple[Path, str, str]:
+        """Return ``(path, media_type, filename)`` for a file whose pages are all public."""
+        await PublicService._visible_document(db, document_id)
+        hidden = await db.execute(
+            files_with_hidden_pages().where(DocumentPage.document_file_id == file_id).limit(1)
         )
-        return path.read_bytes(), media_type, filename
+        if hidden.scalar_one_or_none() is not None:
+            raise _not_found("File")
+        return await FileService.download_file(db, document_id=document_id, file_id=file_id)
 
     @staticmethod
     async def list_document_pages(db: AsyncSession, document_id: int) -> list[dict[str, Any]]:
         """List pages; non-public pages keep their number but withhold content (§12.6)."""
-        await PublicService.get_document(db, document_id)
+        await PublicService._visible_document(db, document_id)
         result = await db.execute(
             select(DocumentPage, DocumentFile.id)
             .join(DocumentFile, DocumentPage.document_file_id == DocumentFile.id)
@@ -137,7 +195,12 @@ class PublicService:
 
     @staticmethod
     async def search(db: AsyncSession, **filters: Any) -> dict[str, Any]:
-        return await SearchService.search(db, extra_filter=public_document_filter(), **filters)
+        return await SearchService.search(
+            db,
+            extra_filter=public_document_filter(),
+            ocr_file_filter=DocumentFile.id.not_in(files_with_hidden_pages()),
+            **filters,
+        )
 
     @staticmethod
     async def get_map_items(
@@ -395,7 +458,9 @@ class PublicService:
         return list(result.scalars().all())
 
     @staticmethod
-    async def get_exhibition_by_slug(db: AsyncSession, slug: str) -> dict[str, Any]:
+    async def _published_exhibition(
+        db: AsyncSession, slug: str
+    ) -> tuple[Exhibition, list[ExhibitionPage]]:
         exhibition = (
             await db.execute(
                 select(Exhibition).where(Exhibition.slug == slug, Exhibition.is_published.is_(True))
@@ -406,67 +471,76 @@ class PublicService:
         pages = sorted(
             (p for p in exhibition.pages if p.is_public), key=lambda p: (p.sort_order, p.id)
         )
-        return {"exhibition": exhibition, "pages": pages}
+        return exhibition, pages
+
+    @staticmethod
+    async def get_exhibition_by_slug(db: AsyncSession, slug: str) -> dict[str, Any]:
+        exhibition, pages = await PublicService._published_exhibition(db, slug)
+        return {
+            **{name: getattr(exhibition, name) for name in PublicExhibition.model_fields},
+            "pages": pages,
+        }
 
     @staticmethod
     async def get_exhibition_page(db: AsyncSession, slug: str, page_slug: str) -> dict[str, Any]:
         """Return a public page of a published exhibition with document references resolved.
 
-        Document references in block content are replaced by public documents only;
-        references to non-public documents are dropped (§12.6 rule 4).
+        References to documents that are not public are removed from both the
+        resolved ``documents`` list and the returned block ``content`` (§12.6 rule 4).
         """
-        data = await PublicService.get_exhibition_by_slug(db, slug)
-        page = next((p for p in data["pages"] if p.slug == page_slug), None)
+        exhibition, pages = await PublicService._published_exhibition(db, slug)
+        page = next((p for p in pages if p.slug == page_slug), None)
         if page is None:
             raise _not_found("Page")
         blocks = sorted(page.blocks, key=lambda b: (b.sort_order, b.id))
         referenced: set[int] = set()
         for b in blocks:
-            referenced |= _block_document_ids(b.content or {})
+            referenced |= _block_document_ids(b.content)
         public_docs = await PublicService._public_documents(db, referenced)
         resolved = []
         for b in blocks:
-            content = b.content or {}
-            ids = _block_document_ids(content)
-            docs = [public_docs[i] for i in sorted(ids) if i in public_docs]
+            content = b.content if isinstance(b.content, dict) else {}
+            docs = [
+                public_docs[i] for i in sorted(_block_document_ids(content)) if i in public_docs
+            ]
             query = content.get("query")
-            if b.block_type in ("map", "timeline") and isinstance(query, dict):
-                docs = (
-                    await PublicService.get_map_items(
-                        db,
-                        term_ids=query.get("term_ids"),
-                        node_id=query.get("node_id"),
-                        date_from=_parse_date(query.get("date_from")),
-                        date_to=_parse_date(query.get("date_to")),
-                    )
-                    if b.block_type == "map"
-                    else await PublicService._timeline_docs(db, query)
+            if b.block_type == "map" and isinstance(query, dict):
+                docs = await PublicService.get_map_items(
+                    db,
+                    term_ids=_int_list(query.get("term_ids")),
+                    node_id=_int(query.get("node_id")),
+                    date_from=_parse_date(query.get("date_from")),
+                    date_to=_parse_date(query.get("date_to")),
                 )
+            elif b.block_type == "timeline" and isinstance(query, dict):
+                docs = await PublicService._timeline_docs(db, query)
             resolved.append(
                 {
                     "id": b.id,
                     "block_type": b.block_type,
                     "layout": b.layout,
                     "sort_order": b.sort_order,
-                    "content": content,
+                    "content": _public_content(content, set(public_docs)),
                     "documents": docs,
                 }
             )
-        return {"exhibition": data["exhibition"], "page": page, "blocks": resolved}
+        return {
+            **{name: getattr(page, name) for name in PublicExhibitionPage.model_fields},
+            "exhibition": exhibition,
+            "blocks": resolved,
+        }
 
     @staticmethod
     async def _timeline_docs(db: AsyncSession, query: dict[str, Any]) -> list[Document]:
         stmt = select(Document).where(public_document_filter())
-        if query.get("term_ids"):
+        if term_ids := _int_list(query.get("term_ids")):
             stmt = stmt.where(
                 Document.id.in_(
-                    select(DocumentTerm.document_id).where(
-                        DocumentTerm.term_id.in_(query["term_ids"])
-                    )
+                    select(DocumentTerm.document_id).where(DocumentTerm.term_id.in_(term_ids))
                 )
             )
-        if query.get("node_id") is not None:
-            ids = await PublicService._descendant_ids(db, int(query["node_id"]))
+        if (node_id := _int(query.get("node_id"))) is not None:
+            ids = await PublicService._descendant_ids(db, node_id)
             stmt = stmt.where(Document.arrangement_node_id.in_(ids))
         if (d := _parse_date(query.get("date_from"))) is not None:
             stmt = stmt.where(Document.date_start >= d)
@@ -487,15 +561,45 @@ def _parse_date(value: Any) -> date | None:
         return None
 
 
-def _block_document_ids(content: dict[str, Any]) -> set[int]:
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _int_list(value: Any) -> list[int] | None:
+    if not isinstance(value, list):
+        return None
+    return [v for v in value if _int(v) is not None] or None
+
+
+def _block_document_ids(content: Any) -> set[int]:
     """Collect document IDs referenced by a block's content JSON (§12.5)."""
+    if not isinstance(content, dict):
+        return set()
     ids: set[int] = set()
-    if isinstance(content.get("document_id"), int):
-        ids.add(content["document_id"])
-    for i in content.get("document_ids") or []:
-        if isinstance(i, int):
-            ids.add(i)
-    for item in content.get("items") or []:
-        if isinstance(item, dict) and isinstance(item.get("document_id"), int):
-            ids.add(item["document_id"])
+    if (single := _int(content.get("document_id"))) is not None:
+        ids.add(single)
+    ids.update(_int_list(content.get("document_ids")) or [])
+    items = content.get("items")
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and (doc_id := _int(item.get("document_id"))) is not None:
+            ids.add(doc_id)
     return ids
+
+
+def _public_content(content: dict[str, Any], public_ids: set[int]) -> dict[str, Any]:
+    """Copy of block content with references to non-public documents removed."""
+    clean = dict(content)
+    single = _int(clean.get("document_id"))
+    if "document_id" in clean and single not in public_ids:
+        for key in ("document_id", "file_id", "caption"):
+            clean.pop(key, None)
+    if isinstance(clean.get("document_ids"), list):
+        clean["document_ids"] = [i for i in clean["document_ids"] if i in public_ids]
+    if isinstance(clean.get("items"), list):
+        clean["items"] = [
+            item
+            for item in clean["items"]
+            if isinstance(item, dict)
+            and ("document_id" not in item or item["document_id"] in public_ids)
+        ]
+    return clean

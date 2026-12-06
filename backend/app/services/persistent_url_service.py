@@ -1,6 +1,5 @@
 """Permanent URL resolution and tombstones (CLAUDE.md §26)."""
 
-from datetime import date
 from html import escape
 
 from fastapi import HTTPException, status
@@ -11,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.arrangement import ArrangementNode
 from app.models.document import Document
-from app.services.public_service import get_setting
+from app.services.public_service import get_setting, public_document_filter
 
 
 def _page(title: str, body: str, status_code: int) -> HTMLResponse:
@@ -27,12 +26,11 @@ class PersistentUrlService:
     """Resolve ``/d/{accession_number}`` and ``/ark/{naan}/{id}`` URLs."""
 
     @staticmethod
-    def _is_publicly_visible(doc: Document) -> bool:
-        return (
-            doc.is_public
-            and doc.availability_status == "available"
-            and (doc.embargo_end_date is None or doc.embargo_end_date <= date.today())
+    async def _is_publicly_visible(db: AsyncSession, doc: Document) -> bool:
+        visible = await db.execute(
+            select(Document.id).where(Document.id == doc.id, public_document_filter())
         )
+        return visible.scalar_one_or_none() is not None
 
     @staticmethod
     async def _get_by_accession(db: AsyncSession, accession_number: str) -> Document:
@@ -47,7 +45,7 @@ class PersistentUrlService:
     async def resolve_by_accession(db: AsyncSession, accession_number: str) -> HTMLResponse:
         """Return the public document page (200) or a tombstone (410 / 503) per §26.3."""
         doc = await PersistentUrlService._get_by_accession(db, accession_number)
-        if PersistentUrlService._is_publicly_visible(doc):
+        if await PersistentUrlService._is_publicly_visible(db, doc):
             return PersistentUrlService._document_page(doc)
         code = (
             status.HTTP_503_SERVICE_UNAVAILABLE
